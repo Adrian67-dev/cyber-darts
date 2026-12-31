@@ -4,31 +4,27 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="app.title">AETHER Darts: 3D Tréner Šípok</title>
-    
-    <!-- Import Map for optimized Three.js loading - MUST be before any type=module scripts -->
+
+    <!-- Import Map for Three.js -->
     <script type="importmap">
     {
         "imports": {
-            "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+            "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
         }
     }
     </script>
-    
-    <!-- Inline SVG Favicon - Dart Emoji -->
+
+    <!-- Inline SVG Favicon -->
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>">
-    <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>">
-    
+
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
-    
-    <!-- MQTT.js loaded dynamically in multiplayer.js (non-blocking) -->
 </head>
 <body>
     <div id="app">
-        <!-- Hardware Control Bar (Top) -->
+        <!-- Hardware Control Bar -->
         <header class="hardware-bar" id="hardwareBar">
             <div class="hardware-left">
                 <span class="hardware-title" data-i18n="hardware.title">🔧 Hardvér</span>
@@ -98,7 +94,7 @@
             </div>
         </header>
 
-        <!-- Multiplayer Lobby Overlay - hidden by default -->
+        <!-- Multiplayer Lobby Overlay -->
         <div id="multiplayerLobby" class="modal-overlay hidden" style="display:none;">
             <div class="modal modal-lg">
                 <div class="modal-header">
@@ -110,8 +106,7 @@
                         <button class="mp-tab active" data-tab="matchmaking" data-i18n="mp.matchmaking">🎯 Nájsť súpera podľa úrovne</button>
                         <button class="mp-tab" data-tab="private" data-i18n="mp.privateRoom">🔒 Súkromná hra s kódom</button>
                     </div>
-                    
-                    <!-- Matchmaking Tab -->
+
                     <div class="mp-panel active" id="panelMatchmaking">
                         <div class="skill-display">
                             <span class="skill-label" data-i18n="mp.yourSkill">Tvoja úroveň:</span>
@@ -137,8 +132,7 @@
                             <button class="btn btn-accent btn-lg" id="acceptMatchBtn" data-i18n="mp.accept">Prijať zápas</button>
                         </div>
                     </div>
-                    
-                    <!-- Private Room Tab -->
+
                     <div class="mp-panel" id="panelPrivate">
                         <div class="private-actions">
                             <button class="btn btn-primary" id="createRoomBtn" data-i18n="mp.createRoom">➕ Vytvoriť miestnosť</button>
@@ -162,7 +156,7 @@
             </div>
         </div>
 
-        <!-- Active Match Overlay - hidden by default -->
+        <!-- Active Match Overlay -->
         <div id="activeMatch" class="modal-overlay hidden" style="display:none;">
             <div class="modal modal-match">
                 <div class="match-header">
@@ -193,7 +187,7 @@
             </div>
         </div>
 
-        <!-- AI Bot Difficulty Modal - hidden by default -->
+        <!-- AI Bot Difficulty Modal -->
         <div id="aiDifficultyModal" class="modal-overlay hidden" style="display:none;">
             <div class="modal">
                 <div class="modal-header">
@@ -250,8 +244,7 @@
                 <div class="panel-header">
                     <h2>🤖 <span data-i18n="ui.aiCoach">AI Biomechanický Tréner</span></h2>
                 </div>
-                
-                <!-- Live Telemetry -->
+
                 <div class="telemetry-grid" id="telemetryGrid">
                     <div class="telemetry-card">
                         <div class="telemetry-label" data-i18n="telemetry.yaw">Uhol ruky (Yaw)</div>
@@ -275,7 +268,6 @@
                     </div>
                 </div>
 
-                <!-- Trajectory Canvas -->
                 <div class="trajectory-section">
                     <h3 data-i18n="ui.trajectory">📈 Live Trajektória & Lakťový Obluk</h3>
                     <canvas id="trajectoryCanvas" class="trajectory-canvas" width="400" height="300"></canvas>
@@ -286,7 +278,6 @@
                     </div>
                 </div>
 
-                <!-- Coaching Tips -->
                 <div class="coaching-section">
                     <h3 data-i18n="ui.coachingTips">💡 Tréningové Tipy</h3>
                     <div id="coachingTips" class="coaching-tips">
@@ -294,7 +285,6 @@
                     </div>
                 </div>
 
-                <!-- Game Stats -->
                 <div class="stats-section">
                     <h3 data-i18n="ui.stats">📊 Štatistiky</h3>
                     <div class="stats-grid" id="statsGrid">
@@ -317,7 +307,6 @@
                     </div>
                 </div>
 
-                <!-- Turn History -->
                 <div class="history-section">
                     <h3 data-i18n="ui.history">📜 História Ťahov</h3>
                     <div id="turnHistory" class="turn-history">
@@ -327,13 +316,11 @@
             </section>
         </main>
 
-        <!-- Footer -->
         <footer class="footer">
             <p data-i18n="footer.text">AETHER Darts: 3D Tréner Šípok | Vyvinuté s ❤️ pre šípkových nadšencov</p>
         </footer>
     </div>
 
-    <!-- Audio Context Unlock -->
     <button id="audioUnlock" class="audio-unlock" style="display: none;" data-i18n="ui.enableAudio">Kliknite pre zapnutie zvuku</button>
 
     <script type="module" src="src/main.js"></script>
