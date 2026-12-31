@@ -1,11 +1,6 @@
 /**
- * AETHER Darts - Serial Sensor Interface
- * WebSerial API pre komunikáciu s ESP32-C3 USB prijímačom
- * 
- * Očakávaný formát JSON paketov (newline-delimited):
- * {"yaw": number, "pitch": number, "speed": number, "drift": number, "release": 0|1}
- * 
- * Všetky uhly v radiánoch, rýchlosť v m/s
+ * AETHER Darts - Serial Sensor Interface (Enhanced)
+ * WebSerial API pre ESP32-C3 s dual MPU6500, COM port selection, auto-reconnect, sensitivity sliders
  */
 
 export class SerialSensor {
@@ -20,14 +15,16 @@ export class SerialSensor {
         // Kalibračné offsety
         this.calibrationOffset = { yaw: 0, pitch: 0 };
         
+        // Sensitivity multipliers (adjustable via UI sliders)
+        this.sensitivity = {
+            drift: 1.0,      // Horizontal aim (yaw)
+            pitch: 1.0,      // Vertical aim (pitch)
+            release: 1.0     // Release threshold
+        };
+        
         // Posledná známá telemetria
         this.latestTelemetry = {
-            yaw: 0,
-            pitch: 0,
-            speed: 0,
-            drift: 0,
-            release: 0,
-            timestamp: 0
+            yaw: 0, pitch: 0, speed: 0, drift: 0, release: 0, timestamp: 0
         };
         
         // Callbacks
@@ -35,54 +32,132 @@ export class SerialSensor {
         this.onConnectCallback = null;
         this.onDisconnectCallback = null;
         this.onErrorCallback = null;
+        this.onPortsChangeCallback = null;
         
-        // História pre smoothing
+        // História pre smoothing a data rate
         this.history = [];
-        this.maxHistory = 10;
+        this.maxHistory = 20;
+        this.dataRate = 0;
+        this.lastDataTime = 0;
+        this.dataCount = 0;
         
         // Detekcia hodu
         this.lastReleaseState = 0;
         this.throwDetected = false;
         this.throwData = null;
+        
+        // Auto-reconnect
+        this.autoReconnect = true;
+        this.reconnectAttempts = 0;
+        this.maxReconnectAttempts = 5;
+        this.reconnectDelay = 2000;
+        
+        // Port info
+        this.portInfo = null;
     }
 
-    /**
-     * Nastaví callback funkcie
-     */
     setCallbacks(callbacks) {
         this.onDataCallback = callbacks.onData || null;
         this.onConnectCallback = callbacks.onConnect || null;
         this.onDisconnectCallback = callbacks.onDisconnect || null;
         this.onErrorCallback = callbacks.onError || null;
+        this.onPortsChangeCallback = callbacks.onPortsChange || null;
     }
 
     /**
-     * Pripojí sa k ESP32 cez WebSerial
+     * Získa zoznam dostupných portov
      */
-    async connect() {
+    static async getAvailablePorts() {
+        if (!('serial' in navigator)) return [];
+        try {
+            return await navigator.serial.getPorts();
+        } catch (e) {
+            return [];
+        }
+    }
+
+    /**
+     * Pripojí sa k vybranému portu
+     */
+    async connect(port = null) {
         if (!('serial' in navigator)) {
-            throw new Error('WebSerial API nie je podporované v tomto prehliadači. Použite Chrome/Edge.');
+            throw new Error('WebSerial API nie je podporované. Použite Chrome/Edge.');
         }
 
         try {
-            // Výber portu
-            this.port = await navigator.serial.requestPort({
-                filters: [
-                    { usbVendorId: 0x303A }, // Espressif default
-                    { usbVendorId: 0x10C4 }, // CP210x
-                    { usbVendorId: 0x1A86 }, // CH340
-                ]
+            let selectedPort = port;
+            
+            if (!selectedPort) {
+                // Request port selection
+                selectedPort = await navigator.serial.requestPort({
+                    filters: [
+                        { usbVendorId: 0x303A }, // Espressif
+                        { usbVendorId: 0x10C4 }, // CP210x
+                        { usbVendorId: 0x1A86 }, // CH340
+                        { usbVendorId: 0x0403 }, // FTDI
+                    ]
+                });
+            }
+            
+            this.port = selectedPort;
+            await this.port.open({ 
+                baudRate: 115200, 
+                dataBits: 8, 
+                stopBits: 1, 
+                parity: 'none',
+                flowControl: 'none'
             });
+            
+            this.portInfo = this.port.getInfo();
+            this.reader = this.port.readable.getReader();
+            this.writer = this.port.writable.getWriter();
+            
+            this.isConnected = true;
+            this.isReading = true;
+            this.reconnectAttempts = 0;
+            
+            // Listen for port disconnect
+            this.port.addEventListener('disconnect', () => this.handleDisconnect(new Error('Port odpojený')));
+            
+            // Start reading
+            this.readLoop();
+            
+            // Notify ports change
+            const ports = await SerialSensor.getAvailablePorts();
+            if (this.onPortsChangeCallback) this.onPortsChangeCallback(ports);
+            
+            if (this.onConnectCallback) {
+                this.onConnectCallback(this.portInfo);
+            }
+            
+            return true;
+        } catch (error) {
+            if (this.onErrorCallback) this.onErrorCallback(error);
+            throw error;
+        }
+    }
 
-            await this.port.open({ baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none' });
+    /**
+     * Reconnect to last used port
+     */
+    async reconnect() {
+        if (!this.port) return false;
+        
+        try {
+            await this.port.open({ 
+                baudRate: 115200, 
+                dataBits: 8, 
+                stopBits: 1, 
+                parity: 'none' 
+            });
             
             this.reader = this.port.readable.getReader();
             this.writer = this.port.writable.getWriter();
             
             this.isConnected = true;
             this.isReading = true;
+            this.reconnectAttempts = 0;
             
-            // Spustiť čítanie
             this.readLoop();
             
             if (this.onConnectCallback) {
@@ -91,15 +166,22 @@ export class SerialSensor {
             
             return true;
         } catch (error) {
-            if (this.onErrorCallback) {
-                this.onErrorCallback(error);
-            }
-            throw error;
+            return this.attemptAutoReconnect();
         }
     }
 
+    async attemptAutoReconnect() {
+        if (!this.autoReconnect || this.reconnectAttempts >= this.maxReconnectAttempts) {
+            return false;
+        }
+        
+        this.reconnectAttempts++;
+        await new Promise(r => setTimeout(r, this.reconnectDelay * this.reconnectAttempts));
+        return this.reconnect();
+    }
+
     /**
-     * Hlavná slučka čítania dát
+     * Hlavná slučka čítania
      */
     async readLoop() {
         const decoder = new TextDecoderStream();
@@ -110,9 +192,7 @@ export class SerialSensor {
             while (this.isReading) {
                 const { value, done } = await reader.read();
                 
-                if (done) {
-                    break;
-                }
+                if (done) break;
                 
                 if (value) {
                     this.processData(value);
@@ -127,15 +207,20 @@ export class SerialSensor {
         }
     }
 
-    /**
-     * Spracuje príchozí dáta
-     */
     processData(text) {
         this.buffer += text;
-        
-        // Rozdelenie po riadkoch
         const lines = this.buffer.split('\n');
-        this.buffer = lines.pop() || ''; // Posledný neúplný riadok zostane v buffri
+        this.buffer = lines.pop() || '';
+        
+        const now = performance.now();
+        this.dataCount++;
+        
+        // Calculate data rate (Hz)
+        if (now - this.lastDataTime >= 1000) {
+            this.dataRate = this.dataCount;
+            this.dataCount = 0;
+            this.lastDataTime = now;
+        }
         
         for (const line of lines) {
             const trimmed = line.trim();
@@ -145,32 +230,31 @@ export class SerialSensor {
                 const data = JSON.parse(trimmed);
                 this.handleTelemetry(data);
             } catch (e) {
-                // Ignoruj neplatné JSON
                 console.warn('Invalid JSON from sensor:', trimmed);
             }
         }
     }
 
-    /**
-     * Spracuje telemetriu zo senzora
-     */
     handleTelemetry(data) {
         const now = performance.now();
         
-        // Aplikácia kalibrácie
-        const yaw = (data.yaw || 0) - this.calibrationOffset.yaw;
-        const pitch = (data.pitch || 0) - this.calibrationOffset.pitch;
+        // Apply sensitivity multipliers
+        const rawYaw = data.yaw || 0;
+        const rawPitch = data.pitch || 0;
+        const rawDrift = data.drift || 0;
+        
+        // Apply calibration offset
+        const yaw = (rawYaw - this.calibrationOffset.yaw) * this.sensitivity.drift;
+        const pitch = (rawPitch - this.calibrationOffset.pitch) * this.sensitivity.pitch;
         const speed = data.speed || 0;
-        const drift = data.drift || 0;
+        const drift = rawDrift * this.sensitivity.drift;
         const release = data.release || 0;
         
-        // Ulozenie do historie pre smoothing
+        // History for smoothing
         this.history.push({ yaw, pitch, speed, drift, release, timestamp: now });
-        if (this.history.length > this.maxHistory) {
-            this.history.shift();
-        }
+        if (this.history.length > this.maxHistory) this.history.shift();
         
-        // Smoothing (priemernie posledných 3 meraní)
+        // Smoothed values (average of last 3)
         const smoothed = this.getSmoothedValues();
         
         this.latestTelemetry = {
@@ -178,30 +262,24 @@ export class SerialSensor {
             pitch: smoothed.pitch,
             speed: smoothed.speed,
             drift: smoothed.drift,
-            release: release, // Release nesmediujeme - musí byť presný
-            timestamp: now
+            release: release, // Don't smooth release - needs to be precise
+            timestamp: now,
+            dataRate: this.dataRate
         };
         
-        // Detekcia hodu (rising edge release)
+        // Throw detection (rising edge on release)
         if (this.lastReleaseState === 0 && release === 1) {
             this.onThrowDetected();
         }
         this.lastReleaseState = release;
         
-        // Callback
         if (this.onDataCallback) {
             this.onDataCallback(this.latestTelemetry);
         }
     }
 
-    /**
-     * Vráti zhladené hodnoty z historie
-     */
     getSmoothedValues() {
-        if (this.history.length === 0) {
-            return { yaw: 0, pitch: 0, speed: 0, drift: 0 };
-        }
-        
+        if (this.history.length === 0) return { yaw: 0, pitch: 0, speed: 0, drift: 0 };
         const recent = this.history.slice(-3);
         const sum = recent.reduce((acc, v) => ({
             yaw: acc.yaw + v.yaw,
@@ -209,7 +287,6 @@ export class SerialSensor {
             speed: acc.speed + v.speed,
             drift: acc.drift + v.drift
         }), { yaw: 0, pitch: 0, speed: 0, drift: 0 });
-        
         const len = recent.length;
         return {
             yaw: sum.yaw / len,
@@ -219,11 +296,7 @@ export class SerialSensor {
         };
     }
 
-    /**
-     * Volané pri detekcii hodu (release rising edge)
-     */
     onThrowDetected() {
-        // Uložíme data hodu v momente uvoľnenia
         this.throwData = {
             yaw: this.latestTelemetry.yaw,
             pitch: this.latestTelemetry.pitch,
@@ -231,25 +304,17 @@ export class SerialSensor {
             drift: this.latestTelemetry.drift,
             timestamp: this.latestTelemetry.timestamp
         };
-        
         this.throwDetected = true;
         
-        // Voliteľne: callback pre hru
         if (this.onThrowCallback) {
             this.onThrowCallback(this.throwData);
         }
     }
 
-    /**
-     * Nastaví callback pre detekciu hodu
-     */
     setThrowCallback(callback) {
         this.onThrowCallback = callback;
     }
 
-    /**
-     * Získa data posledného hodu a resetuje flag
-     */
     consumeThrowData() {
         if (this.throwDetected && this.throwData) {
             const data = { ...this.throwData };
@@ -260,16 +325,10 @@ export class SerialSensor {
         return null;
     }
 
-    /**
-     * Skontroluje či bol hod detekovaný
-     */
     hasThrow() {
         return this.throwDetected;
     }
 
-    /**
-     * Kalibruje nulový bod (aktuálna poloha = stred terča)
-     */
     calibrateCenter() {
         this.calibrationOffset.yaw = this.latestTelemetry.yaw;
         this.calibrationOffset.pitch = this.latestTelemetry.pitch;
@@ -277,33 +336,40 @@ export class SerialSensor {
         return this.calibrationOffset;
     }
 
-    /**
-     * Získa aktuálnu telemetriu
-     */
     getTelemetry() {
-        return { ...this.latestTelemetry };
+        return { 
+            ...this.latestTelemetry, 
+            dataRate: this.dataRate,
+            sensitivity: { ...this.sensitivity },
+            calibration: { ...this.calibrationOffset }
+        };
     }
 
-    /**
-     * Získa kalibračné offsety
-     */
     getCalibration() {
         return { ...this.calibrationOffset };
     }
 
-    /**
-     * Nastaví kalibráciu manuálne
-     */
     setCalibration(offset) {
         this.calibrationOffset = { ...offset };
     }
 
     /**
-     * Pošle príkaz zariadeniu (ak podporuje)
+     * Nastaví sensitivity multiplikátory (z UI sliderov)
      */
+    setSensitivity(sensitivity) {
+        this.sensitivity = { 
+            drift: sensitivity.drift ?? this.sensitivity.drift,
+            pitch: sensitivity.pitch ?? this.sensitivity.pitch,
+            release: sensitivity.release ?? this.sensitivity.release
+        };
+    }
+
+    getSensitivity() {
+        return { ...this.sensitivity };
+    }
+
     async sendCommand(command) {
         if (!this.writer) return false;
-        
         try {
             const encoder = new TextEncoder();
             await this.writer.write(encoder.encode(JSON.stringify(command) + '\n'));
@@ -314,16 +380,12 @@ export class SerialSensor {
         }
     }
 
-    /**
-     * Odpojí senzor
-     */
     async disconnect() {
         this.isReading = false;
+        this.autoReconnect = false;
         
         if (this.reader) {
-            try {
-                await this.reader.cancel();
-            } catch (e) {}
+            try { await this.reader.cancel(); } catch (e) {}
             this.reader.releaseLock();
             this.reader = null;
         }
@@ -334,58 +396,44 @@ export class SerialSensor {
         }
         
         if (this.port) {
-            try {
-                await this.port.close();
-            } catch (e) {}
+            try { await this.port.close(); } catch (e) {}
             this.port = null;
         }
         
         this.isConnected = false;
+        this.portInfo = null;
         
-        if (this.onDisconnectCallback) {
-            this.onDisconnectCallback();
-        }
+        if (this.onDisconnectCallback) this.onDisconnectCallback();
     }
 
-    /**
-     * Spracuje neočakávané odpojenie
-     */
     handleDisconnect(error) {
         this.isConnected = false;
         this.isReading = false;
         
-        if (this.onDisconnectCallback) {
-            this.onDisconnectCallback(error);
-        }
+        if (this.onDisconnectCallback) this.onDisconnectCallback(error);
+        if (this.onErrorCallback) this.onErrorCallback(error);
         
-        if (this.onErrorCallback) {
-            this.onErrorCallback(error);
+        // Auto-reconnect
+        if (this.autoReconnect && this.port) {
+            this.attemptAutoReconnect();
         }
     }
 
-    /**
-     * Skontroluje dostupnosť portov
-     */
-    static async getAvailablePorts() {
-        if (!('serial' in navigator)) return [];
-        try {
-            return await navigator.serial.getPorts();
-        } catch (e) {
-            return [];
-        }
-    }
-
-    /**
-     * Skontroluje či je pripojený
-     */
     get connected() {
         return this.isConnected;
+    }
+
+    getPortInfo() {
+        return this.portInfo;
+    }
+
+    getDataRate() {
+        return this.dataRate;
     }
 }
 
 /**
- * Fallback trieda pre myš/dotyk ovládanie
- * Simuluje senzorové dáta z pohybu myši
+ * Mouse/Touch Throw Simulator - Fallback bez hardwaru
  */
 export class MouseThrowSimulator {
     constructor(canvas) {
@@ -396,34 +444,30 @@ export class MouseThrowSimulator {
         this.throwData = null;
         this.onThrowCallback = null;
         
-        // Nastavenia simulácie
         this.config = {
-            maxSpeed: 8.0,      // Max rýchlosť (m/s)
-            maxAngle: 0.5,      // Max uhol (~28°)
+            maxSpeed: 8.5,
+            maxAngle: 0.55,
             sensitivity: 1.0,
-            minDragDistance: 30 // Minimálna vzdialenosť pre hod
+            minDragDistance: 25
         };
         
         this.bindEvents();
     }
 
     bindEvents() {
-        // Mouse events
         this.canvas.addEventListener('mousedown', this.onMouseDown.bind(this));
         window.addEventListener('mousemove', this.onMouseMove.bind(this));
         window.addEventListener('mouseup', this.onMouseUp.bind(this));
         
-        // Touch events
         this.canvas.addEventListener('touchstart', this.onTouchStart.bind(this), { passive: false });
         window.addEventListener('touchmove', this.onTouchMove.bind(this), { passive: false });
         window.addEventListener('touchend', this.onTouchEnd.bind(this));
         
-        // Prevent context menu
         this.canvas.addEventListener('contextmenu', e => e.preventDefault());
     }
 
     onMouseDown(e) {
-        if (e.button !== 0) return; // Len ľavé tlačidlo
+        if (e.button !== 0) return;
         this.startDrag(e.clientX, e.clientY);
     }
 
@@ -436,10 +480,7 @@ export class MouseThrowSimulator {
     startDrag(x, y) {
         const rect = this.canvas.getBoundingClientRect();
         this.isDragging = true;
-        this.startPos = {
-            x: x - rect.left,
-            y: y - rect.top
-        };
+        this.startPos = { x: x - rect.left, y: y - rect.top };
         this.currentPos = { ...this.startPos };
         this.canvas.style.cursor = 'grabbing';
     }
@@ -447,10 +488,7 @@ export class MouseThrowSimulator {
     onMouseMove(e) {
         if (!this.isDragging) return;
         const rect = this.canvas.getBoundingClientRect();
-        this.currentPos = {
-            x: e.clientX - rect.left,
-            y: e.clientY - rect.top
-        };
+        this.currentPos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
     }
 
     onTouchMove(e) {
@@ -458,70 +496,41 @@ export class MouseThrowSimulator {
         e.preventDefault();
         const touch = e.touches[0];
         const rect = this.canvas.getBoundingClientRect();
-        this.currentPos = {
-            x: touch.clientX - rect.left,
-            y: touch.clientY - rect.top
-        };
+        this.currentPos = { x: touch.clientX - rect.left, y: touch.clientY - rect.top };
     }
 
-    onMouseUp(e) {
-        if (!this.isDragging) return;
-        this.endDrag();
-    }
-
-    onTouchEnd(e) {
-        if (!this.isDragging) return;
-        this.endDrag();
-    }
+    onMouseUp(e) { if (this.isDragging) this.endDrag(); }
+    onTouchEnd(e) { if (this.isDragging) this.endDrag(); }
 
     endDrag() {
         this.isDragging = false;
         this.canvas.style.cursor = 'crosshair';
         
-        // Vypočítať vektor hodu
         const dx = this.currentPos.x - this.startPos.x;
         const dy = this.currentPos.y - this.startPos.y;
-        const distance = Math.sqrt(dx * dx + dy * dy);
+        const distance = Math.hypot(dx, dy);
         
-        // Minimálna vzdialenosť pre validný hod
-        if (distance < this.config.minDragDistance) {
-            return;
-        }
+        if (distance < this.config.minDragDistance) return;
         
-        // Normalizovať na veľkosť canvasu
         const normX = dx / this.canvas.width;
         const normY = dy / this.canvas.height;
         
-        // Mapovať na fyzikálne parametre
-        // X -> yaw (ľavo/pravo), Y -> pitch (hore/dole, inverzný)
         const yaw = THREE.MathUtils.clamp(normX * this.config.maxAngle * 2, -this.config.maxAngle, this.config.maxAngle);
-        const pitch = THREE.MathUtils.clamp(-normY * this.config.maxAngle * 1.5, -0.2, this.config.maxAngle);
+        const pitch = THREE.MathUtils.clamp(-normY * this.config.maxAngle * 1.5, -0.25, this.config.maxAngle);
         
-        // Rýchlosť závisí od rýchlosti ťahania a vzdialenosti
         const speed = THREE.MathUtils.clamp(
-            (distance / Math.max(this.canvas.width, this.canvas.height)) * this.config.maxSpeed * 1.5,
-            3.0, this.config.maxSpeed
+            (distance / Math.max(this.canvas.width, this.canvas.height)) * this.config.maxSpeed * 1.8,
+            3.5, this.config.maxSpeed
         );
         
-        // Drift - náhodná malá hodnota pre realizmus
-        const drift = (Math.random() - 0.5) * 0.05;
+        const drift = (Math.random() - 0.5) * 0.04;
         
-        this.throwData = {
-            yaw,
-            pitch,
-            speed,
-            drift,
-            timestamp: performance.now()
-        };
+        this.throwData = { yaw, pitch, speed, drift, timestamp: performance.now() };
         
-        if (this.onThrowCallback) {
-            this.onThrowCallback(this.throwData);
-        }
+        if (this.onThrowCallback) this.onThrowCallback(this.throwData);
     }
 
-    setThrowCallback(callback) {
-        this.onThrowCallback = callback;
-    }
+    setThrowCallback(callback) { this.onThrowCallback = callback; }
 
     consumeThrowData() {
         if (this.throwData) {
@@ -532,11 +541,8 @@ export class MouseThrowSimulator {
         return null;
     }
 
-    hasThrow() {
-        return this.throwData !== null;
-    }
+    hasThrow() { return this.throwData !== null; }
 
-    // Kompatibilita s SerialSensor API
     getTelemetry() {
         if (this.isDragging) {
             const dx = this.currentPos.x - this.startPos.x;
@@ -546,32 +552,20 @@ export class MouseThrowSimulator {
             
             return {
                 yaw: THREE.MathUtils.clamp(normX * this.config.maxAngle * 2, -this.config.maxAngle, this.config.maxAngle),
-                pitch: THREE.MathUtils.clamp(-normY * this.config.maxAngle * 1.5, -0.2, this.config.maxAngle),
-                speed: 0,
-                drift: 0,
-                release: 0,
-                timestamp: performance.now()
+                pitch: THREE.MathUtils.clamp(-normY * this.config.maxAngle * 1.5, -0.25, this.config.maxAngle),
+                speed: 0, drift: 0, release: 0,
+                timestamp: performance.now(),
+                dataRate: 60
             };
         }
-        return {
-            yaw: 0, pitch: 0, speed: 0, drift: 0, release: 0, timestamp: performance.now()
-        };
+        return { yaw: 0, pitch: 0, speed: 0, drift: 0, release: 0, timestamp: performance.now(), dataRate: 0 };
     }
 
-    get connected() {
-        return true; // Vždy "pripojené"
-    }
-
-    async connect() {
-        return true;
-    }
-
+    get connected() { return true; }
+    async connect() { return true; }
     async disconnect() {}
-
-    calibrateCenter() {
-        return { yaw: 0, pitch: 0 };
-    }
+    calibrateCenter() { return { yaw: 0, pitch: 0 }; }
 }
 
-// Import THREE pre MathUtils v MouseThrowSimulator
-import * as THREE from 'https://unpkg.com/three@0.170.0/build/three.module.js';
+// Import THREE for MathUtils
+import * as THREE from 'three';

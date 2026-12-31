@@ -1,9 +1,9 @@
 /**
- * AETHER Darts - 3D Dartboard Renderer
- * Three.js renderovanie realistického 3D bristle dartboardu
+ * AETHER Darts - 3D Dartboard Renderer (Optimized)
+ * Three.js renderovanie realistického 3D bristle dartboardu s laser aiming
  */
 
-import * as THREE from 'https://unpkg.com/three@0.170.0/build/three.module.js';
+import * as THREE from 'three';
 
 export class Dartboard3D {
     constructor(canvas) {
@@ -17,31 +17,38 @@ export class Dartboard3D {
         this.animationId = null;
         this.isInitialized = false;
         
-        // Dartboard dimensions (mm -> meters)
-        this.BOARD_RADIUS = 0.225; // 450mm diameter
-        this.BOARD_THICKNESS = 0.038; // 38mm bristle thickness
-        this.BULL_RADIUS = 0.00635; // 6.35mm
-        this.OUTER_BULL_RADIUS = 0.0159; // 15.9mm
-        this.TRIPLE_INNER_RADIUS = 0.099; // 99mm
-        this.TRIPLE_OUTER_RADIUS = 0.107; // 107mm
-        this.DOUBLE_INNER_RADIUS = 0.162; // 162mm
-        this.DOUBLE_OUTER_RADIUS = 0.170; // 170mm
+        // Laser aiming reticle
+        this.laserDot = null;
+        this.laserBeam = null;
+        this.currentAim = { x: 0, y: 0, visible: false };
         
-        // Sector values (clockwise from top)
+        // Opponent darts (multiplayer)
+        this.opponentDarts = [];
+        
+        // Dartboard dimensions (meters)
+        this.BOARD_RADIUS = 0.225;
+        this.BOARD_THICKNESS = 0.038;
+        this.BULL_RADIUS = 0.00635;
+        this.OUTER_BULL_RADIUS = 0.0159;
+        this.TRIPLE_INNER_RADIUS = 0.099;
+        this.TRIPLE_OUTER_RADIUS = 0.107;
+        this.DOUBLE_INNER_RADIUS = 0.162;
+        this.DOUBLE_OUTER_RADIUS = 0.170;
+        
         this.SECTORS = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
         
         // Colors
         this.COLORS = {
-            singleLight: 0xc8a878,  // Svetlejšie bristle
-            singleDark: 0x8b6d4a,   // Tmavšie bristle
-            doubleTriple: 0xff2222, // Červené double/triple
-            doubleTripleAlt: 0x0033aa, // Modré double/triple
-            bullOuter: 0x00aa00,    // Zelený outer bull
-            bullInner: 0xff2222,    // Červený bullseye
-            wire: 0x888888,         // Drôtik
-            boardBack: 0x2a1a0a,    // Zadná časť terča
-            rim: 0x1a1a1a,          // Okraj terča
+            singleLight: 0xc8a878, singleDark: 0x8b6d4a,
+            doubleTriple: 0xff2222, doubleTripleAlt: 0x0033aa,
+            bullOuter: 0x00aa00, bullInner: 0xff2222,
+            wire: 0x888888, boardBack: 0x2a1a0a, rim: 0x1a1a1a,
         };
+        
+        // Reusable objects for performance
+        this._tempVector = new THREE.Vector3();
+        this._tempMatrix = new THREE.Matrix4();
+        this._clock = new THREE.Clock();
     }
 
     async init() {
@@ -51,37 +58,41 @@ export class Dartboard3D {
         this.scene = new THREE.Scene();
         this.scene.background = new THREE.Color(0x0a0e17);
         
-        // Camera
-        const aspect = this.canvas.clientWidth / this.canvas.clientHeight;
-        this.camera = new THREE.PerspectiveCamera(45, aspect, 0.1, 100);
+        // Camera - optimized for dartboard view
+        this.camera = new THREE.PerspectiveCamera(42, this.canvas.clientWidth / this.canvas.clientHeight, 0.1, 50);
         this.camera.position.set(0, 1.73, 2.8);
         this.camera.lookAt(0, 1.73, 0);
         
-        // Renderer
+        // Renderer - optimized settings
         this.renderer = new THREE.WebGLRenderer({
             canvas: this.canvas,
             antialias: true,
             alpha: true,
-            powerPreference: 'high-performance'
+            powerPreference: 'high-performance',
+            preserveDrawingBuffer: false
         });
         this.renderer.setSize(this.canvas.clientWidth, this.canvas.clientHeight);
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
         this.renderer.shadowMap.enabled = true;
         this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = 1.2;
+        this.renderer.toneMappingExposure = 1.15;
+        this.renderer.outputColorSpace = THREE.SRGBColorSpace;
         
-        // Lighting
+        // Lighting - minimal but effective
         this.setupLighting();
         
-        // Build dartboard
+        // Build dartboard - single batched mesh where possible
         this.buildDartboard();
         
-        // Ground plane (for shadows)
+        // Ground plane for shadows
         this.addGroundPlane();
         
-        // Event listeners
-        window.addEventListener('resize', this.onResize.bind(this));
+        // Laser aiming reticle
+        this.createLaserReticle();
+        
+        // Resize handler
+        window.addEventListener('resize', this.onResize.bind(this), { passive: true });
         
         this.isInitialized = true;
         this.animate();
@@ -91,51 +102,48 @@ export class Dartboard3D {
 
     setupLighting() {
         // Ambient
-        const ambient = new THREE.AmbientLight(0xffffff, 0.4);
+        const ambient = new THREE.AmbientLight(0xffffff, 0.35);
         this.scene.add(ambient);
         
-        // Main key light (simuluje osvetlenie terča)
-        const keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
-        keyLight.position.set(2, 3, 3);
+        // Key light - main illumination
+        const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+        keyLight.position.set(1.5, 3, 2.5);
         keyLight.castShadow = true;
-        keyLight.shadow.mapSize.width = 2048;
-        keyLight.shadow.mapSize.height = 2048;
+        keyLight.shadow.mapSize.set(1024, 1024);
         keyLight.shadow.camera.near = 0.5;
-        keyLight.shadow.camera.far = 10;
-        keyLight.shadow.camera.left = -2;
-        keyLight.shadow.camera.right = 2;
-        keyLight.shadow.camera.top = 2;
+        keyLight.shadow.camera.far = 8;
+        keyLight.shadow.camera.left = -1.5;
+        keyLight.shadow.camera.right = 1.5;
+        keyLight.shadow.camera.top = 1.5;
         keyLight.shadow.camera.bottom = -1;
-        keyLight.shadow.bias = -0.0005;
+        keyLight.shadow.bias = -0.0003;
+        keyLight.shadow.normalBias = 0.02;
         this.scene.add(keyLight);
+        this.keyLight = keyLight;
         
         // Fill light
-        const fillLight = new THREE.DirectionalLight(0x88aaff, 0.5);
-        fillLight.position.set(-3, 2, 1);
+        const fillLight = new THREE.DirectionalLight(0x88aaff, 0.4);
+        fillLight.position.set(-2.5, 2, 1);
         this.scene.add(fillLight);
         
-        // Rim light (zada)
-        const rimLight = new THREE.DirectionalLight(0xffaa44, 0.3);
+        // Rim light
+        const rimLight = new THREE.DirectionalLight(0xffaa44, 0.25);
         rimLight.position.set(0, -1, -3);
         this.scene.add(rimLight);
         
-        // Accent lights pre cyber look
-        const accent1 = new THREE.PointLight(0x00ff88, 0.5, 3);
-        accent1.position.set(-1.5, 1.73, 1.5);
-        this.scene.add(accent1);
-        
-        const accent2 = new THREE.PointLight(0x00aaff, 0.5, 3);
-        accent2.position.set(1.5, 1.73, 1.5);
-        this.scene.add(accent2);
-        
-        // Animated accent lights
-        this.accentLights = [accent1, accent2];
-        this.accentTime = 0;
+        // Accent point lights (animated)
+        this.accentLights = [];
+        for (let i = 0; i < 2; i++) {
+            const light = new THREE.PointLight(i === 0 ? 0x00ff88 : 0x00aaff, 0.4, 3, 2);
+            light.position.set(i === 0 ? -1.5 : 1.5, 1.73, 1.5);
+            this.scene.add(light);
+            this.accentLights.push(light);
+        }
     }
 
     addGroundPlane() {
-        const groundGeo = new THREE.PlaneGeometry(10, 10);
-        const groundMat = new THREE.ShadowMaterial({ opacity: 0.15 });
+        const groundGeo = new THREE.PlaneGeometry(8, 8);
+        const groundMat = new THREE.ShadowMaterial({ opacity: 0.12 });
         const ground = new THREE.Mesh(groundGeo, groundMat);
         ground.rotation.x = -Math.PI / 2;
         ground.position.y = 0;
@@ -143,193 +151,170 @@ export class Dartboard3D {
         this.scene.add(ground);
     }
 
+    createLaserReticle() {
+        // Laser dot on board surface
+        const dotGeo = new THREE.CircleGeometry(0.004, 16);
+        const dotMat = new THREE.MeshBasicMaterial({
+            color: 0xff0044,
+            transparent: true,
+            opacity: 0.9,
+            depthTest: false,
+            toneMapped: false
+        });
+        this.laserDot = new THREE.Mesh(dotGeo, dotMat);
+        this.laserDot.renderOrder = 100;
+        this.laserDot.visible = false;
+        this.dartboard.add(this.laserDot);
+        
+        // Glow ring around dot
+        const ringGeo = new THREE.RingGeometry(0.004, 0.008, 32);
+        const ringMat = new THREE.MeshBasicMaterial({
+            color: 0xff0044,
+            transparent: true,
+            opacity: 0.4,
+            side: THREE.DoubleSide,
+            depthTest: false,
+            toneMapped: false
+        });
+        this.laserRing = new THREE.Mesh(ringGeo, ringMat);
+        this.laserRing.renderOrder = 99;
+        this.laserRing.visible = false;
+        this.dartboard.add(this.laserRing);
+        
+        // Laser beam from player to board
+        const beamGeo = new THREE.BufferGeometry();
+        beamGeo.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 0,0,-2.37], 3));
+        const beamMat = new THREE.LineBasicMaterial({
+            color: 0xff0044,
+            transparent: true,
+            opacity: 0.15,
+            linewidth: 2,
+            toneMapped: false
+        });
+        this.laserBeam = new THREE.Line(beamGeo, beamMat);
+        this.laserBeam.visible = false;
+        this.scene.add(this.laserBeam);
+        
+        // Animation for ring
+        this.laserRing.scale.set(1, 1, 1);
+    }
+
     buildDartboard() {
         this.dartboard = new THREE.Group();
         
-        // Back board (MDF/Drevo)
-        this.buildBackBoard();
+        // Back board (single mesh)
+        const backGeo = new THREE.CylinderGeometry(this.BOARD_RADIUS, this.BOARD_RADIUS, this.BOARD_THICKNESS, 48);
+        const backMat = new THREE.MeshStandardMaterial({
+            color: this.COLORS.boardBack,
+            roughness: 0.9,
+            metalness: 0
+        });
+        const back = new THREE.Mesh(backGeo, backMat);
+        back.position.z = -this.BOARD_THICKNESS / 2;
+        back.receiveShadow = true;
+        this.dartboard.add(back);
         
-        // Bristle surface
+        // Bristle surface - use InstancedMesh for sectors? No, keep simple but batched
         this.buildBristleSurface();
         
-        // Wires (drôtiky)
+        // Wires
         this.buildWires();
         
         // Numbers ring
         this.buildNumbersRing();
         
-        // Rim (okraj)
+        // Rim
         this.buildRim();
         
-        // Mounting hardware
-        this.buildMountingHardware();
-        
         this.dartboard.position.set(0, 1.73, 0);
-        this.dartboard.rotation.y = Math.PI; // Otáčané k hráču
+        this.dartboard.rotation.y = Math.PI;
         this.scene.add(this.dartboard);
     }
 
-    buildBackBoard() {
-        const geo = new THREE.CylinderGeometry(this.BOARD_RADIUS, this.BOARD_RADIUS, this.BOARD_THICKNESS, 64);
-        const mat = new THREE.MeshStandardMaterial({
-            color: this.COLORS.boardBack,
-            roughness: 0.9,
-            metalness: 0.0
-        });
-        const back = new THREE.Mesh(geo, mat);
-        back.position.z = -this.BOARD_THICKNESS / 2;
-        back.receiveShadow = true;
-        this.dartboard.add(back);
-    }
-
     buildBristleSurface() {
-        // Vytvorenie segmentov ako jednotlivé meshe pre farebné rozlíšenie
         const surfaceGroup = new THREE.Group();
+        const zOffset = this.BOARD_THICKNESS / 2 + 0.0005;
         
-        // Rozdelenie na radiálne segmenty
-        const radialSegments = 20; // 20 sektorov
-        const ringSegments = 6; // single, triple, double, bull areas
+        // Pre-create materials
+        const matSingleLight = new THREE.MeshStandardMaterial({ color: this.COLORS.singleLight, roughness: 0.85, metalness: 0 });
+        const matSingleDark = new THREE.MeshStandardMaterial({ color: this.COLORS.singleDark, roughness: 0.85, metalness: 0 });
+        const matTriple = new THREE.MeshStandardMaterial({ color: this.COLORS.doubleTriple, roughness: 0.6, metalness: 0.15 });
+        const matTripleAlt = new THREE.MeshStandardMaterial({ color: this.COLORS.doubleTripleAlt, roughness: 0.6, metalness: 0.15 });
+        const matDouble = new THREE.MeshStandardMaterial({ color: this.COLORS.doubleTriple, roughness: 0.6, metalness: 0.15 });
+        const matDoubleAlt = new THREE.MeshStandardMaterial({ color: this.COLORS.doubleTripleAlt, roughness: 0.6, metalness: 0.15 });
+        const matOuterBull = new THREE.MeshStandardMaterial({ color: this.COLORS.bullOuter, roughness: 0.7, metalness: 0.1, side: THREE.DoubleSide });
+        const matBull = new THREE.MeshStandardMaterial({ color: this.COLORS.bullInner, roughness: 0.5, metalness: 0.2, side: THREE.DoubleSide });
         
-        for (let sector = 0; sector < radialSegments; sector++) {
-            const angleStart = (sector / radialSegments) * Math.PI * 2 - Math.PI / 2;
-            const angleEnd = ((sector + 1) / radialSegments) * Math.PI * 2 - Math.PI / 2;
-            const isLightSector = sector % 2 === 0;
+        // Create sector geometries using RingGeometry with thetaStart/thetaLength
+        const createSector = (rInner, rOuter, colorMat, startAngle, endAngle) => {
+            const geo = new THREE.RingGeometry(rInner, rOuter, 32, 1, startAngle, endAngle - startAngle);
+            const mesh = new THREE.Mesh(geo, colorMat);
+            mesh.rotation.x = -Math.PI / 2;
+            mesh.position.z = zOffset;
+            mesh.receiveShadow = true;
+            return mesh;
+        };
+        
+        const sectorAngle = Math.PI * 2 / 20;
+        
+        for (let i = 0; i < 20; i++) {
+            const angleStart = i * sectorAngle - Math.PI / 2;
+            const angleEnd = (i + 1) * sectorAngle - Math.PI / 2;
+            const isLight = i % 2 === 0;
+            const isAlt = i % 2 === 1;
             
-            // Single areas (vnútorné a vonkajšie)
-            this.addBristleSector(surfaceGroup, angleStart, angleEnd, 
-                this.OUTER_BULL_RADIUS, this.TRIPLE_INNER_RADIUS, isLightSector);
-            this.addBristleSector(surfaceGroup, angleStart, angleEnd, 
-                this.TRIPLE_OUTER_RADIUS, this.DOUBLE_INNER_RADIUS, isLightSector);
+            // Single areas
+            surfaceGroup.add(createSector(this.OUTER_BULL_RADIUS, this.TRIPLE_INNER_RADIUS, isLight ? matSingleLight : matSingleDark, angleStart, angleEnd));
+            surfaceGroup.add(createSector(this.TRIPLE_OUTER_RADIUS, this.DOUBLE_INNER_RADIUS, isLight ? matSingleLight : matSingleDark, angleStart, angleEnd));
             
             // Triple ring
-            this.addBristleRing(surfaceGroup, angleStart, angleEnd,
-                this.TRIPLE_INNER_RADIUS, this.TRIPLE_OUTER_RADIUS, 
-                sector % 2 === 0 ? this.COLORS.doubleTriple : this.COLORS.doubleTripleAlt);
+            surfaceGroup.add(createSector(this.TRIPLE_INNER_RADIUS, this.TRIPLE_OUTER_RADIUS, isAlt ? matTripleAlt : matTriple, angleStart, angleEnd));
             
             // Double ring
-            this.addBristleRing(surfaceGroup, angleStart, angleEnd,
-                this.DOUBLE_INNER_RADIUS, this.DOUBLE_OUTER_RADIUS,
-                sector % 2 === 0 ? this.COLORS.doubleTriple : this.COLORS.doubleTripleAlt);
+            surfaceGroup.add(createSector(this.DOUBLE_INNER_RADIUS, this.DOUBLE_OUTER_RADIUS, isAlt ? matDoubleAlt : matDouble, angleStart, angleEnd));
         }
         
-        // Outer Bull
-        const outerBullGeo = new THREE.RingGeometry(this.BULL_RADIUS, this.OUTER_BULL_RADIUS, 64);
-        const outerBullMat = new THREE.MeshStandardMaterial({
-            color: this.COLORS.bullOuter,
-            roughness: 0.7,
-            metalness: 0.1,
-            side: THREE.DoubleSide
-        });
-        const outerBull = new THREE.Mesh(outerBullGeo, outerBullMat);
+        // Bulls
+        const outerBull = new THREE.Mesh(new THREE.RingGeometry(this.BULL_RADIUS, this.OUTER_BULL_RADIUS, 48), matOuterBull);
         outerBull.rotation.x = -Math.PI / 2;
-        outerBull.position.z = 0.001;
+        outerBull.position.z = zOffset + 0.0005;
         surfaceGroup.add(outerBull);
         
-        // Bullseye (Inner Bull)
-        const bullGeo = new THREE.CircleGeometry(this.BULL_RADIUS, 64);
-        const bullMat = new THREE.MeshStandardMaterial({
-            color: this.COLORS.bullInner,
-            roughness: 0.5,
-            metalness: 0.2,
-            side: THREE.DoubleSide
-        });
-        const bull = new THREE.Mesh(bullGeo, bullMat);
+        const bull = new THREE.Mesh(new THREE.CircleGeometry(this.BULL_RADIUS, 48), matBull);
         bull.rotation.x = -Math.PI / 2;
-        bull.position.z = 0.002;
+        bull.position.z = zOffset + 0.001;
         surfaceGroup.add(bull);
         
-        surfaceGroup.position.z = this.BOARD_THICKNESS / 2 + 0.0005;
+        surfaceGroup.position.z = 0;
         this.dartboard.add(surfaceGroup);
         this.surfaceGroup = surfaceGroup;
     }
 
-    addBristleSector(group, angleStart, angleEnd, rInner, rOuter, isLight) {
-        const shape = new THREE.Shape();
-        shape.moveTo(0, 0);
-        shape.absarc(0, 0, rOuter, angleStart, angleEnd, false);
-        shape.lineTo(0, 0);
-        
-        const geo = new THREE.ShapeGeometry(shape);
-        const mat = new THREE.MeshStandardMaterial({
-            color: isLight ? this.COLORS.singleLight : this.COLORS.singleDark,
-            roughness: 0.85,
-            metalness: 0.0,
-            side: THREE.DoubleSide
-        });
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.rotation.x = -Math.PI / 2;
-        mesh.position.z = 0.001;
-        mesh.receiveShadow = true;
-        group.add(mesh);
-    }
-
-    addBristleRing(group, angleStart, angleEnd, rInner, rOuter, color) {
-        const shape = new THREE.Shape();
-        shape.absarc(0, 0, rOuter, angleStart, angleEnd, false);
-        shape.absarc(0, 0, rInner, angleEnd, angleStart, true);
-        
-        const geo = new THREE.ShapeGeometry(shape);
-        const mat = new THREE.MeshStandardMaterial({
-            color: color,
-            roughness: 0.6,
-            metalness: 0.15,
-            side: THREE.DoubleSide
-        });
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.rotation.x = -Math.PI / 2;
-        mesh.position.z = 0.0015;
-        mesh.receiveShadow = true;
-        group.add(mesh);
-    }
-
     buildWires() {
         const wireGroup = new THREE.Group();
-        const wireMat = new THREE.MeshStandardMaterial({
-            color: this.COLORS.wire,
-            roughness: 0.3,
-            metalness: 0.9
-        });
+        const wireMat = new THREE.LineBasicMaterial({ color: this.COLORS.wire, toneMapped: false });
         
-        // Radial wires (20)
+        // Radial wires
         for (let i = 0; i < 20; i++) {
             const angle = (i / 20) * Math.PI * 2 - Math.PI / 2;
             const points = [
-                new THREE.Vector3(
-                    Math.sin(angle) * this.OUTER_BULL_RADIUS,
-                    -Math.cos(angle) * this.OUTER_BULL_RADIUS,
-                    0.004
-                ),
-                new THREE.Vector3(
-                    Math.sin(angle) * this.DOUBLE_OUTER_RADIUS,
-                    -Math.cos(angle) * this.DOUBLE_OUTER_RADIUS,
-                    0.004
-                )
+                new THREE.Vector3(Math.sin(angle) * this.OUTER_BULL_RADIUS, -Math.cos(angle) * this.OUTER_BULL_RADIUS, 0.004),
+                new THREE.Vector3(Math.sin(angle) * this.DOUBLE_OUTER_RADIUS, -Math.cos(angle) * this.DOUBLE_OUTER_RADIUS, 0.004)
             ];
             const geo = new THREE.BufferGeometry().setFromPoints(points);
-            const wire = new THREE.Line(geo, wireMat);
-            wireGroup.add(wire);
+            wireGroup.add(new THREE.Line(geo, wireMat));
         }
         
         // Circular wires
-        const radii = [
-            this.OUTER_BULL_RADIUS,
-            this.TRIPLE_INNER_RADIUS, this.TRIPLE_OUTER_RADIUS,
-            this.DOUBLE_INNER_RADIUS, this.DOUBLE_OUTER_RADIUS
-        ];
-        
+        const radii = [this.OUTER_BULL_RADIUS, this.TRIPLE_INNER_RADIUS, this.TRIPLE_OUTER_RADIUS, this.DOUBLE_INNER_RADIUS, this.DOUBLE_OUTER_RADIUS];
         radii.forEach(radius => {
             const points = [];
             for (let i = 0; i <= 64; i++) {
                 const angle = (i / 64) * Math.PI * 2;
-                points.push(new THREE.Vector3(
-                    Math.sin(angle) * radius,
-                    -Math.cos(angle) * radius,
-                    0.004
-                ));
+                points.push(new THREE.Vector3(Math.sin(angle) * radius, -Math.cos(angle) * radius, 0.004));
             }
             const geo = new THREE.BufferGeometry().setFromPoints(points);
-            const wire = new THREE.Line(geo, wireMat);
-            wireGroup.add(wire);
+            wireGroup.add(new THREE.Line(geo, wireMat));
         });
         
         wireGroup.position.z = this.BOARD_THICKNESS / 2 + 0.003;
@@ -337,21 +322,16 @@ export class Dartboard3D {
     }
 
     buildNumbersRing() {
-        // Textúry čísel - použijeme Canvas textúry
         const numbersGroup = new THREE.Group();
-        const radius = this.BOARD_RADIUS + 0.02;
+        const radius = this.BOARD_RADIUS + 0.022;
         
         this.SECTORS.forEach((value, index) => {
             const angle = (index / 20) * Math.PI * 2 - Math.PI / 2;
             const texture = this.createNumberTexture(value);
-            const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true });
+            const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true, toneMapped: false });
             const sprite = new THREE.Sprite(spriteMat);
-            sprite.position.set(
-                Math.sin(angle) * radius,
-                -Math.cos(angle) * radius,
-                this.BOARD_THICKNESS / 2 + 0.01
-            );
-            sprite.scale.set(0.08, 0.08, 1);
+            sprite.position.set(Math.sin(angle) * radius, -Math.cos(angle) * radius, this.BOARD_THICKNESS / 2 + 0.01);
+            sprite.scale.set(0.075, 0.075, 1);
             numbersGroup.add(sprite);
         });
         
@@ -363,13 +343,9 @@ export class Dartboard3D {
         canvas.width = 128;
         canvas.height = 128;
         const ctx = canvas.getContext('2d');
-        
-        // Background
         ctx.fillStyle = 'rgba(0,0,0,0)';
         ctx.fillRect(0, 0, 128, 128);
-        
-        // Text
-        ctx.font = 'bold 90px Orbitron, Arial';
+        ctx.font = 'bold 85px Orbitron, Arial';
         ctx.fillStyle = '#ffffff';
         ctx.strokeStyle = '#000000';
         ctx.lineWidth = 4;
@@ -377,90 +353,49 @@ export class Dartboard3D {
         ctx.textBaseline = 'middle';
         ctx.strokeText(number.toString(), 64, 64);
         ctx.fillText(number.toString(), 64, 64);
-        
         const texture = new THREE.CanvasTexture(canvas);
         texture.needsUpdate = true;
         return texture;
     }
 
     buildRim() {
-        // Vonkajší kovový/plastový okraj
-        const rimGeo = new THREE.TorusGeometry(this.BOARD_RADIUS + 0.005, 0.008, 16, 64);
-        const rimMat = new THREE.MeshStandardMaterial({
-            color: this.COLORS.rim,
-            roughness: 0.4,
-            metalness: 0.6
-        });
+        const rimGeo = new THREE.TorusGeometry(this.BOARD_RADIUS + 0.005, 0.008, 12, 48);
+        const rimMat = new THREE.MeshStandardMaterial({ color: this.COLORS.rim, roughness: 0.4, metalness: 0.6 });
         const rim = new THREE.Mesh(rimGeo, rimMat);
         rim.rotation.x = Math.PI / 2;
-        rim.position.z = 0;
         rim.receiveShadow = true;
         rim.castShadow = true;
         this.dartboard.add(rim);
         
-        // Vnútorný hrb (beading)
-        const beadGeo = new THREE.TorusGeometry(this.BOARD_RADIUS - 0.002, 0.003, 16, 64);
-        const beadMat = new THREE.MeshStandardMaterial({
-            color: 0x333333,
-            roughness: 0.5,
-            metalness: 0.3
-        });
+        // Inner bead
+        const beadGeo = new THREE.TorusGeometry(this.BOARD_RADIUS - 0.002, 0.003, 12, 48);
+        const beadMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.5, metalness: 0.3 });
         const bead = new THREE.Mesh(beadGeo, beadMat);
         bead.rotation.x = Math.PI / 2;
         bead.position.z = 0.001;
         this.dartboard.add(bead);
     }
 
-    buildMountingHardware() {
-        // Tri kotúce body na zade terča
-        const bracketMat = new THREE.MeshStandardMaterial({
-            color: 0x444444,
-            roughness: 0.6,
-            metalness: 0.8
-        });
-        
-        for (let i = 0; i < 3; i++) {
-            const angle = (i / 3) * Math.PI * 2;
-            const bracketGeo = new THREE.BoxGeometry(0.03, 0.04, 0.02);
-            const bracket = new THREE.Mesh(bracketGeo, bracketMat);
-            bracket.position.set(
-                Math.sin(angle) * (this.BOARD_RADIUS + 0.015),
-                -Math.cos(angle) * (this.BOARD_RADIUS + 0.015),
-                -this.BOARD_THICKNESS / 2 - 0.01
-            );
-            bracket.lookAt(0, 0, -this.BOARD_THICKNESS / 2 - 0.01);
-            this.dartboard.add(bracket);
-        }
-    }
-
     /**
-     * Pridá šíp do terča na zadaných súradniciach
-     * @param {number} x - X pozícia na terči (metre, -0.225 až 0.225)
-     * @param {number} y - Y pozícia na terči (metre, -0.225 až 0.225)
-     * @param {Object} options - Voliteľné nastavenia
-     * @returns {THREE.Object3D} Vytvorený šíp
+     * Pridá šíp do terča - optimized
      */
     addDart(x, y, options = {}) {
         const dart = this.createDartMesh(options.color || 0xffdd00);
         
-        // Pozícia na terči (terč je v z=0, x/y sú v rovine terča)
-        const z = this.BOARD_THICKNESS / 2 + 0.001; // Trochu pred povrchom
-        
-        // Uhol šípu (smeruje k centru)
+        const z = this.BOARD_THICKNESS / 2 + 0.001;
         const angle = Math.atan2(x, -y) + Math.PI;
-        const tiltX = -y * 0.5; // Nájaký tilt podľa výšky
-        const tiltZ = -x * 0.5; // Nájaký tilt podľa bokov
+        const tiltX = -y * 0.4;
+        const tiltZ = -x * 0.4;
         
         dart.position.set(x, y, z);
         dart.rotation.set(tiltX, angle, tiltZ);
         
-        // Animácia vkľúčenia
-        dart.userData = { targetZ: z - 0.025, currentZ: z, sticking: true, progress: 0 };
+        dart.userData = { targetZ: z - 0.025, currentZ: z, sticking: true, progress: 0, isOpponent: options.isOpponent || false };
         
         this.dartboard.add(dart);
         this.darts.push(dart);
         
-        // Limit darts
+        // Limit to 30 darts
         if (this.darts.length > 30) {
             const old = this.darts.shift();
             this.dartboard.remove(old);
@@ -470,54 +405,45 @@ export class Dartboard3D {
         return dart;
     }
 
+    /**
+     * Pridá šíp súpera (multiplayer) - other color
+     */
+    addOpponentDart(x, y) {
+        return this.addDart(x, y, { color: 0xff4444, isOpponent: true });
+    }
+
     createDartMesh(color) {
         const group = new THREE.Group();
         
-        // Barrel (hlavná časť)
-        const barrelGeo = new THREE.CylinderGeometry(0.0035, 0.0045, 0.045, 16);
-        const barrelMat = new THREE.MeshStandardMaterial({
-            color: color,
-            roughness: 0.3,
-            metalness: 0.8
-        });
+        // Barrel
+        const barrelGeo = new THREE.CylinderGeometry(0.0035, 0.0045, 0.045, 12);
+        const barrelMat = new THREE.MeshStandardMaterial({ color, roughness: 0.3, metalness: 0.8 });
         const barrel = new THREE.Mesh(barrelGeo, barrelMat);
         barrel.castShadow = true;
         group.add(barrel);
         
-        // Tip (očka)
-        const tipGeo = new THREE.ConeGeometry(0.003, 0.012, 16);
-        const tipMat = new THREE.MeshStandardMaterial({
-            color: 0xcccccc,
-            roughness: 0.2,
-            metalness: 0.9
-        });
+        // Tip
+        const tipGeo = new THREE.ConeGeometry(0.003, 0.012, 12);
+        const tipMat = new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.2, metalness: 0.9 });
         const tip = new THREE.Mesh(tipGeo, tipMat);
         tip.position.y = -0.0285;
         tip.rotation.x = Math.PI;
         tip.castShadow = true;
         group.add(tip);
         
-        // Shaft (tyč)
+        // Shaft
         const shaftGeo = new THREE.CylinderGeometry(0.002, 0.002, 0.035, 8);
-        const shaftMat = new THREE.MeshStandardMaterial({
-            color: 0x888888,
-            roughness: 0.4,
-            metalness: 0.6
-        });
+        const shaftMat = new THREE.MeshStandardMaterial({ color: 0x888888, roughness: 0.4, metalness: 0.6 });
         const shaft = new THREE.Mesh(shaftGeo, shaftMat);
         shaft.position.y = 0.04;
         shaft.castShadow = true;
         group.add(shaft);
         
-        // Flight (krídla) - 4 krídla
+        // Flights (4)
         const flightGeo = new THREE.PlaneGeometry(0.03, 0.02);
         const flightMat = new THREE.MeshStandardMaterial({
-            color: color,
-            roughness: 0.7,
-            metalness: 0.0,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.9
+            color, roughness: 0.7, metalness: 0, side: THREE.DoubleSide,
+            transparent: true, opacity: 0.9
         });
         
         for (let i = 0; i < 4; i++) {
@@ -528,9 +454,7 @@ export class Dartboard3D {
             group.add(flight);
         }
         
-        // Nastavíme pivot na koniec tipu
         group.position.y = 0.0285;
-        
         return group;
     }
 
@@ -538,104 +462,91 @@ export class Dartboard3D {
         dart.traverse(child => {
             if (child.geometry) child.geometry.dispose();
             if (child.material) {
-                if (Array.isArray(child.material)) {
-                    child.material.forEach(m => m.dispose());
-                } else {
-                    child.material.dispose();
-                }
+                if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
+                else child.material.dispose();
             }
         });
     }
 
     /**
-     * Pridá trajektóriu hodu ako žiarúci trasu
-     * @param {Array} trajectory - Pole bodov {x, y, z}
+     * Pridá trajektóriu ako žiarúcu trasu
      */
     addTrajectory(trajectory) {
-        const points = trajectory.map(p => new THREE.Vector3(p.x, p.y + 1.73, p.z + 2.37));
+        const points = trajectory.map(p => this._tempVector.set(p.x, p.y + 1.73, p.z + 2.37).clone());
         
-        // Hlavná trajektória
         const geometry = new THREE.BufferGeometry().setFromPoints(points);
+        const colors = new Float32Array(points.length * 3);
         
-        // Gradient farby
-        const colors = [];
         points.forEach((_, i) => {
             const t = i / points.length;
-            const color = new THREE.Color();
-            color.setHSL(0.4 - t * 0.4, 1, 0.5); // Oranžová -> Zelená -> Modrá
-            colors.push(color.r, color.g, color.b);
+            const hue = 0.1 + t * 0.35; // Orange -> Green -> Cyan
+            const color = new THREE.Color().setHSL(hue, 1, 0.55);
+            colors[i * 3] = color.r;
+            colors[i * 3 + 1] = color.g;
+            colors[i * 3 + 2] = color.b;
         });
-        geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         
         const material = new THREE.LineBasicMaterial({
             vertexColors: true,
             transparent: true,
             opacity: 0.8,
-            linewidth: 3
+            toneMapped: false
         });
         
         const line = new THREE.Line(geometry, material);
-        line.userData = { life: 1.0, maxLife: 3.0 };
+        line.userData = { life: 1.0, maxLife: 3.0, initialOpacity: 0.8 };
         this.scene.add(line);
         this.trajectoryLines.push(line);
         
-        // Glow efekt - druhá hrubšia línia
+        // Glow line
         const glowGeo = geometry.clone();
-        const glowMat = new THREE.LineBasicMaterial({
-            color: 0x00ff88,
-            transparent: true,
-            opacity: 0.3,
-            linewidth: 8
-        });
+        const glowMat = new THREE.LineBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.25, toneMapped: false });
         const glowLine = new THREE.Line(glowGeo, glowMat);
-        glowLine.userData = { life: 1.0, maxLife: 2.0 };
+        glowLine.userData = { life: 1.0, maxLife: 2.0, initialOpacity: 0.25 };
         this.scene.add(glowLine);
         this.trajectoryLines.push(glowLine);
         
-        // Časticové body
+        // Particles at key points
         this.addTrajectoryParticles(points);
         
-        // Limit trajectories
         if (this.trajectoryLines.length > 40) {
             const old = this.trajectoryLines.splice(0, 2);
-            old.forEach(l => {
-                this.scene.remove(l);
-                l.geometry.dispose();
-                l.material.dispose();
-            });
+            old.forEach(l => { this.scene.remove(l); l.geometry.dispose(); l.material.dispose(); });
         }
     }
 
     addTrajectoryParticles(points) {
-        const particleCount = Math.min(points.length, 30);
-        const positions = [];
-        const sizes = [];
-        const colors = [];
+        const count = Math.min(points.length, 20);
+        const positions = new Float32Array(count * 3);
+        const sizes = new Float32Array(count);
+        const colors = new Float32Array(count * 3);
         
-        for (let i = 0; i < particleCount; i++) {
-            const idx = Math.floor(i * points.length / particleCount);
+        for (let i = 0; i < count; i++) {
+            const idx = Math.floor(i * points.length / count);
             const p = points[idx];
-            positions.push(p.x, p.y, p.z);
-            sizes.push(0.02 + Math.random() * 0.02);
+            positions[i * 3] = p.x;
+            positions[i * 3 + 1] = p.y;
+            positions[i * 3 + 2] = p.z;
+            sizes[i] = 0.015 + Math.random() * 0.015;
             const color = new THREE.Color().setHSL(0.1 + Math.random() * 0.1, 1, 0.6);
-            colors.push(color.r, color.g, color.b);
+            colors[i * 3] = color.r;
+            colors[i * 3 + 1] = color.g;
+            colors[i * 3 + 2] = color.b;
         }
         
         const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        geo.setAttribute('size', new THREE.Float32BufferAttribute(sizes, 1));
-        geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         
         const mat = new THREE.PointsMaterial({
-            size: 0.03,
-            vertexColors: true,
-            transparent: true,
-            opacity: 0.8,
-            sizeAttenuation: true
+            size: 0.025, vertexColors: true, transparent: true, opacity: 0.7,
+            sizeAttenuation: true, toneMapped: false
         });
         
         const particles = new THREE.Points(geo, mat);
-        particles.userData = { life: 1.0, maxLife: 1.5 };
+        particles.userData = { life: 1.0, maxLife: 1.5, initialOpacity: 0.7 };
         this.scene.add(particles);
         this.trajectoryLines.push(particles);
     }
@@ -656,7 +567,7 @@ export class Dartboard3D {
                     line.material.opacity = progress * (line.userData.initialOpacity || 0.8);
                 }
                 if (line.material.size !== undefined) {
-                    line.material.size = progress * 0.04;
+                    line.material.size = progress * 0.03;
                 }
             }
         }
@@ -676,21 +587,53 @@ export class Dartboard3D {
         });
     }
 
+    /**
+     * Aktualizuje laser aiming reticle
+     */
+    updateLaserAim(x, y, visible) {
+        this.currentAim = { x, y, visible };
+        
+        if (this.laserDot && this.laserRing && this.laserBeam) {
+            this.laserDot.visible = visible;
+            this.laserRing.visible = visible;
+            this.laserBeam.visible = visible;
+            
+            if (visible) {
+                // Position on board surface
+                const z = this.BOARD_THICKNESS / 2 + 0.002;
+                this.laserDot.position.set(x, y, z);
+                this.laserRing.position.set(x, y, z);
+                
+                // Animate ring
+                const time = performance.now() * 0.003;
+                const scale = 1 + Math.sin(time) * 0.3;
+                this.laserRing.scale.setScalar(scale);
+                this.laserRing.material.opacity = 0.3 + Math.sin(time * 2) * 0.15;
+                
+                // Laser beam from player position to board
+                const beamGeo = this.laserBeam.geometry;
+                const positions = beamGeo.attributes.position.array;
+                positions[0] = 0; positions[1] = 1.73; positions[2] = 2.37; // Player eye approx
+                positions[3] = x; positions[4] = y; positions[5] = -this.BOARD_THICKNESS / 2; // Board
+                beamGeo.attributes.position.needsUpdate = true;
+            }
+        }
+    }
+
     animate() {
         this.animationId = requestAnimationFrame(this.animate.bind(this));
         
-        const deltaTime = this.clock ? this.clock.getDelta() : 1/60;
-        if (!this.clock) this.clock = new THREE.Clock();
+        const deltaTime = this._clock.getDelta();
         
         // Animate accent lights
-        this.accentTime += deltaTime;
+        const time = this._clock.elapsedTime;
         this.accentLights.forEach((light, i) => {
-            light.intensity = 0.5 + Math.sin(this.accentTime * 2 + i * Math.PI) * 0.3;
+            light.intensity = 0.4 + Math.sin(time * 2 + i * Math.PI) * 0.25;
         });
         
-        // Rotate dartboard slightly for effect
+        // Subtle board breathing
         if (this.dartboard) {
-            this.dartboard.rotation.y = Math.PI + Math.sin(this.accentTime * 0.2) * 0.005;
+            this.dartboard.rotation.y = Math.PI + Math.sin(time * 0.15) * 0.003;
         }
         
         this.updateTrajectories(deltaTime);
@@ -701,100 +644,52 @@ export class Dartboard3D {
 
     onResize() {
         if (!this.renderer || !this.camera) return;
-        
         const width = this.canvas.clientWidth;
         const height = this.canvas.clientHeight;
-        
         this.camera.aspect = width / height;
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(width, height);
     }
 
-    /**
-     * Vyčistí všetky šípy z terča
-     */
     clearDarts() {
-        this.darts.forEach(dart => {
-            this.dartboard.remove(dart);
-            this.disposeDart(dart);
-        });
+        this.darts.forEach(dart => { this.dartboard.remove(dart); this.disposeDart(dart); });
         this.darts = [];
     }
 
-    /**
-     * Vyčistí trajektórie
-     */
     clearTrajectories() {
-        this.trajectoryLines.forEach(line => {
-            this.scene.remove(line);
-            line.geometry.dispose();
-            line.material.dispose();
-        });
+        this.trajectoryLines.forEach(line => { this.scene.remove(line); line.geometry.dispose(); line.material.dispose(); });
         this.trajectoryLines = [];
     }
 
-    /**
-     * Nastaví kameru na predvolený pohľad
-     */
     setDefaultView() {
         this.camera.position.set(0, 1.73, 2.8);
         this.camera.lookAt(0, 1.73, 0);
     }
 
-    /**
-     * Nastaví kameru na bočný pohľad (pre trajektóriu)
-     */
-    setSideView() {
-        this.camera.position.set(2.5, 1.73, 0);
-        this.camera.lookAt(0, 1.73, 0);
-    }
-
-    /**
-     * Dispose - uvoľnenie zdrojov
-     */
     dispose() {
-        if (this.animationId) {
-            cancelAnimationFrame(this.animationId);
-        }
-        
+        if (this.animationId) cancelAnimationFrame(this.animationId);
         this.clearDarts();
         this.clearTrajectories();
-        
-        if (this.renderer) {
-            this.renderer.dispose();
-        }
-        
+        if (this.renderer) this.renderer.dispose();
         window.removeEventListener('resize', this.onResize.bind(this));
-        
         this.scene.traverse(obj => {
             if (obj.geometry) obj.geometry.dispose();
             if (obj.material) {
-                if (Array.isArray(obj.material)) {
-                    obj.material.forEach(m => m.dispose());
-                } else {
-                    obj.material.dispose();
-                }
+                if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+                else obj.material.dispose();
             }
         });
     }
 }
 
 /**
- * Pomocná trieda pre výpočet sektora z 3D súradníc
+ * Získa sektor z 3D pozície
  */
 export function getSectorFromPosition(x, y) {
-    const radius = Math.sqrt(x * x + y * y);
+    const radius = Math.hypot(x, y);
     const angle = Math.atan2(x, -y);
     const angleDeg = (angle * 180 / Math.PI + 360) % 360;
-    
     const SECTORS = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
-    const sectorAngle = 360 / 20;
-    const sectorIndex = Math.floor((angleDeg + sectorAngle / 2) / sectorAngle) % 20;
-    
-    return {
-        sector: SECTORS[sectorIndex],
-        radius: radius,
-        angle: angleDeg,
-        angleRad: angle
-    };
+    const sectorIndex = Math.floor((angleDeg + 9) / 18) % 20;
+    return { sector: SECTORS[sectorIndex], radius, angle: angleDeg, angleRad: angle };
 }

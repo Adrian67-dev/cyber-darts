@@ -3,102 +3,273 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AETHER Darts: 3D Tréner Šípok</title>
-    <link rel="stylesheet" href="style.css">
+    <title data-i18n="app.title">AETHER Darts: 3D Tréner Šípok</title>
+    
+    <!-- Import Map for optimized Three.js loading -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+    }
+    </script>
+    
+    <!-- Inline SVG Favicon - Dart Emoji -->
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>">
+    <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>">
+    
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    
+    <!-- MQTT.js for multiplayer (loaded via CDN) -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 </head>
 <body>
     <div id="app">
-        <!-- Header -->
+        <!-- Hardware Control Bar (Top) -->
+        <header class="hardware-bar" id="hardwareBar">
+            <div class="hardware-left">
+                <span class="hardware-title" data-i18n="hardware.title">🔧 Hardvér</span>
+                <button id="comPortBtn" class="btn btn-hardware" data-i18n="hardware.selectPort">Vybrať COM port / Pripojiť prijímač</button>
+                <button id="reconnectBtn" class="btn btn-hardware secondary" style="display:none;" data-i18n="hardware.reconnect">Znovu pripojiť</button>
+                <span class="status-badge" id="statusBadge">
+                    <span class="status-dot" id="hwStatusDot"></span>
+                    <span id="hwStatusText" data-i18n="hardware.disconnected">ODPOJENÝ</span>
+                    <span class="data-rate" id="dataRate">0 Hz</span>
+                </span>
+            </div>
+            <div class="hardware-right">
+                <div class="sensitivity-controls" id="sensitivityControls" style="display:none;">
+                    <label class="sensitivity-slider">
+                        <span data-i18n="hardware.drift">Drift (Horizontálny cieľ)</span>
+                        <input type="range" id="sensDrift" min="0.1" max="3" step="0.1" value="1">
+                        <span class="slider-value" id="sensDriftVal">1.0x</span>
+                    </label>
+                    <label class="sensitivity-slider">
+                        <span data-i18n="hardware.pitch">Pitch (Vertikálny cieľ)</span>
+                        <input type="range" id="sensPitch" min="0.1" max="3" step="0.1" value="1">
+                        <span class="slider-value" id="sensPitchVal">1.0x</span>
+                    </label>
+                    <label class="sensitivity-slider">
+                        <span data-i18n="hardware.releaseThreshold">Release Threshold</span>
+                        <input type="range" id="sensRelease" min="0.1" max="3" step="0.1" value="1">
+                        <span class="slider-value" id="sensReleaseVal">1.0x</span>
+                    </label>
+                </div>
+                <button id="calibrateBtn" class="btn btn-hardware accent" disabled data-i18n="hardware.calibrate">Kalibrovať stred</button>
+            </div>
+        </header>
+
+        <!-- Main Header -->
         <header class="header">
             <div class="logo">
                 <span class="logo-icon">🎯</span>
-                <h1>AETHER DARTS</h1>
-                <span class="logo-subtitle">3D Tréner Šípok</span>
+                <h1 data-i18n="app.titleShort">AETHER DARTS</h1>
+                <span class="logo-subtitle" data-i18n="app.subtitle">3D Tréner Šípok</span>
             </div>
             <div class="header-controls">
                 <div class="mode-selector">
-                    <label for="gameMode">Herný režim:</label>
+                    <label for="gameMode" data-i18n="ui.gameMode">Herný režim:</label>
                     <select id="gameMode">
-                        <option value="501">501 (Double Out)</option>
-                        <option value="301">301 (Double Out)</option>
-                        <option value="around-clock">Tréning okolo hodín</option>
-                        <option value="free">Voľný tréning</option>
+                        <option value="501" data-i18n="mode.501">501 (Double Out)</option>
+                        <option value="301" data-i18n="mode.301">301 (Double Out)</option>
+                        <option value="around-clock" data-i18n="mode.aroundClock">Tréning okolo hodín</option>
+                        <option value="free" data-i18n="mode.free">Voľný tréning</option>
+                        <option value="ai-bot" data-i18n="mode.aiBot">Zápas proti AI Botovi (501)</option>
+                        <option value="multiplayer" data-i18n="mode.multiplayer">Multiplayer Online (501)</option>
                     </select>
                 </div>
                 <div class="score-display" id="scoreDisplay">
-                    <span class="score-label">Skóre:</span>
+                    <span class="score-label" data-i18n="ui.score">Skóre:</span>
                     <span class="score-value" id="currentScore">501</span>
+                </div>
+                <div class="lang-switcher">
+                    <label for="language" class="visually-hidden" data-i18n="ui.language">Jazyk</label>
+                    <select id="language">
+                        <option value="sk" data-i18n="lang.sk">Slovenčina</option>
+                        <option value="en" data-i18n="lang.en">English</option>
+                        <option value="de" data-i18n="lang.de">Deutsch</option>
+                        <option value="es" data-i18n="lang.es">Español</option>
+                        <option value="fr" data-i18n="lang.fr">Français</option>
+                    </select>
                 </div>
             </div>
         </header>
+
+        <!-- Multiplayer Lobby Overlay -->
+        <div id="multiplayerLobby" class="modal-overlay hidden">
+            <div class="modal modal-lg">
+                <div class="modal-header">
+                    <h2 data-i18n="mp.lobbyTitle">🌐 Multiplayer Online Lobby</h2>
+                    <button class="modal-close" id="closeLobby" aria-label="Zavrieť">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="mp-tabs">
+                        <button class="mp-tab active" data-tab="matchmaking" data-i18n="mp.matchmaking">🎯 Nájsť súpera podľa úrovne</button>
+                        <button class="mp-tab" data-tab="private" data-i18n="mp.privateRoom">🔒 Súkromná hra s kódom</button>
+                    </div>
+                    
+                    <!-- Matchmaking Tab -->
+                    <div class="mp-panel active" id="panelMatchmaking">
+                        <div class="skill-display">
+                            <span class="skill-label" data-i18n="mp.yourSkill">Tvoja úroveň:</span>
+                            <span class="skill-badge" id="mySkillBadge">—</span>
+                            <span class="skill-desc" id="mySkillDesc" data-i18n="mp.calculating">Vypočítava sa...</span>
+                        </div>
+                        <div class="mp-search" id="mpSearch">
+                            <button class="btn btn-primary btn-lg" id="findMatchBtn" data-i18n="mp.findMatch">🔍 Hľadať zápas</button>
+                            <div class="search-status hidden" id="searchStatus">
+                                <div class="spinner"></div>
+                                <span data-i18n="mp.searching">Hľadám súpera...</span>
+                                <span class="queue-time" id="queueTime">0s</span>
+                            </div>
+                        </div>
+                        <div class="mp-found hidden" id="mpFound">
+                            <h3 data-i18n="mp.matchFound">✅ Zápas nájdený!</h3>
+                            <div class="opponent-info">
+                                <span class="opp-name" id="oppName">—</span>
+                                <span class="opp-skill" id="oppSkill">—</span>
+                                <span class="opp-ping" id="oppPing">— ms</span>
+                            </div>
+                            <button class="btn btn-accent btn-lg" id="acceptMatchBtn" data-i18n="mp.accept">Prijať zápas</button>
+                        </div>
+                    </div>
+                    
+                    <!-- Private Room Tab -->
+                    <div class="mp-panel" id="panelPrivate">
+                        <div class="private-actions">
+                            <button class="btn btn-primary" id="createRoomBtn" data-i18n="mp.createRoom">➕ Vytvoriť miestnosť</button>
+                            <div class="join-room">
+                                <input type="text" id="roomCodeInput" maxlength="4" placeholder="ABCD" aria-label="Kód miestnosti" style="text-transform:uppercase;">
+                                <button class="btn btn-secondary" id="joinRoomBtn" data-i18n="mp.joinRoom">Pripojiť sa</button>
+                            </div>
+                        </div>
+                        <div class="room-info hidden" id="roomInfo">
+                            <h3 data-i18n="mp.roomCreated">Miestnosť vytvorená</h3>
+                            <div class="room-code" id="roomCodeDisplay">—</div>
+                            <p data-i18n="mp.shareCode">Zdieľaj tento kód s priateľom</p>
+                            <div class="room-status" id="roomStatus">
+                                <span class="waiting" data-i18n="mp.waitingPlayer">Čaká sa na druhého hráča...</span>
+                                <span class="ready hidden" id="roomReady" data-i18n="mp.playerJoined">Hráč pripojený! Pripravené na štart.</span>
+                            </div>
+                            <button class="btn btn-danger" id="leaveRoomBtn" data-i18n="mp.leaveRoom">Opustiť miestnosť</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Active Match Overlay -->
+        <div id="activeMatch" class="modal-overlay hidden">
+            <div class="modal modal-match">
+                <div class="match-header">
+                    <div class="match-players">
+                        <div class="player-info me">
+                            <span class="player-name" id="myMatchName">Ty</span>
+                            <span class="player-score" id="myMatchScore">501</span>
+                            <span class="player-darts" id="myMatchDarts">3</span>
+                        </div>
+                        <div class="vs-divider">VS</div>
+                        <div class="player-info opponent">
+                            <span class="player-name" id="oppMatchName">Súper</span>
+                            <span class="player-score" id="oppMatchScore">501</span>
+                            <span class="player-darts" id="oppMatchDarts">3</span>
+                        </div>
+                    </div>
+                    <div class="match-status" id="matchStatus">
+                        <span class="turn-indicator" id="turnIndicator" data-i18n="mp.yourTurn">Tvoj ťah</span>
+                        <span class="connection-status" id="matchConnStatus">
+                            <span class="conn-dot"></span>
+                            <span data-i18n="mp.connected">Pripojený</span>
+                        </span>
+                    </div>
+                </div>
+                <div class="match-actions">
+                    <button class="btn btn-danger" id="forfeitBtn" data-i18n="mp.forfeit">🏳️ Odovzdať</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- AI Bot Difficulty Modal -->
+        <div id="aiDifficultyModal" class="modal-overlay hidden">
+            <div class="modal">
+                <div class="modal-header">
+                    <h2 data-i18n="ai.selectDifficulty">🤖 Vyber obtiažnosť AI Bota</h2>
+                </div>
+                <div class="modal-body">
+                    <div class="difficulty-options">
+                        <button class="difficulty-card" data-difficulty="beginner">
+                            <div class="diff-icon">🟢</div>
+                            <h3 data-i18n="ai.beginner">Začiatočník</h3>
+                            <p data-i18n="ai.beginnerDesc">Priemerná bodka 30-40, občasné chyby, pomalší checkout</p>
+                        </button>
+                        <button class="difficulty-card" data-difficulty="intermediate">
+                            <div class="diff-icon">🟡</div>
+                            <h3 data-i18n="ai.intermediate">Pokročilý</h3>
+                            <p data-i18n="ai.intermediateDesc">Priemerná bodka 50-70, stabilné hody, dobré checkouty</p>
+                        </button>
+                        <button class="difficulty-card" data-difficulty="pro">
+                            <div class="diff-icon">🔴</div>
+                            <h3 data-i18n="ai.pro">Profesionál</h3>
+                            <p data-i18n="ai.proDesc">Priemerná bodka 80+, vysoko presné, 9-dart potential</p>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
 
         <!-- Main Content -->
         <main class="main-content">
             <!-- Left Panel: 3D Dartboard -->
             <section class="panel panel-3d">
                 <div class="panel-header">
-                    <h2>3D Šípková Terč</h2>
+                    <h2 data-i18n="ui.dartboard">3D Šípková Terč</h2>
                     <div class="dart-counter" id="dartCounter">
-                        <span id="dartsLeft">3</span> / 3 šípov
+                        <span id="dartsLeft">3</span> / 3 <span data-i18n="ui.darts">šípov</span>
                     </div>
                 </div>
                 <div id="canvasContainer" class="canvas-container">
                     <canvas id="threeCanvas"></canvas>
                     <div id="loadingOverlay" class="loading-overlay">
                         <div class="loader"></div>
-                        <p>Načítavanie 3D terče...</p>
+                        <p data-i18n="ui.loading">Načítavanie 3D terče...</p>
                     </div>
                 </div>
                 <div class="throw-controls">
-                    <button id="connectSensorBtn" class="btn btn-primary" disabled>
-                        <span class="btn-icon">🔌</span>
-                        Pripojiť ESP32 senzor (USB)
+                    <button id="throwBtn" class="btn btn-accent" style="display: none;" data-i18n="ui.throwMouse">
+                        <span class="btn-icon">🎯</span> HODIŤ (Myš/Dotyk)
                     </button>
-                    <button id="calibrateBtn" class="btn btn-secondary" disabled>
-                        <span class="btn-icon">🎯</span>
-                        Kalibrovať stred terča
-                    </button>
-                    <button id="throwBtn" class="btn btn-accent" style="display: none;">
-                        <span class="btn-icon">🎯</span>
-                        HODIŤ (Myš/Dotyk)
-                    </button>
-                </div>
-                <div class="sensor-status" id="sensorStatus">
-                    <div class="status-indicator">
-                        <span class="status-dot" id="statusDot"></span>
-                        <span id="statusText">Senzor: Odpojený</span>
-                    </div>
                 </div>
             </section>
 
             <!-- Right Panel: Coach & Biomechanics -->
             <section class="panel panel-coach">
                 <div class="panel-header">
-                    <h2>🤖 AI Biomechanický Tréner</h2>
+                    <h2>🤖 <span data-i18n="ui.aiCoach">AI Biomechanický Tréner</span></h2>
                 </div>
                 
                 <!-- Live Telemetry -->
                 <div class="telemetry-grid" id="telemetryGrid">
                     <div class="telemetry-card">
-                        <div class="telemetry-label">Uhol ruky (Yaw)</div>
+                        <div class="telemetry-label" data-i18n="telemetry.yaw">Uhol ruky (Yaw)</div>
                         <div class="telemetry-value" id="yawValue">0.0°</div>
                         <div class="telemetry-bar"><div class="telemetry-fill" id="yawBar"></div></div>
                     </div>
                     <div class="telemetry-card">
-                        <div class="telemetry-label">Naklonenie (Pitch)</div>
+                        <div class="telemetry-label" data-i18n="telemetry.pitch">Naklonenie (Pitch)</div>
                         <div class="telemetry-value" id="pitchValue">0.0°</div>
                         <div class="telemetry-bar"><div class="telemetry-fill" id="pitchBar"></div></div>
                     </div>
                     <div class="telemetry-card">
-                        <div class="telemetry-label">Rýchlosť zjavu</div>
+                        <div class="telemetry-label" data-i18n="telemetry.speed">Rýchlosť zjavu</div>
                         <div class="telemetry-value" id="speedValue">0.0 m/s</div>
                         <div class="telemetry-bar"><div class="telemetry-fill" id="speedBar"></div></div>
                     </div>
                     <div class="telemetry-card">
-                        <div class="telemetry-label">Drift lakťa</div>
+                        <div class="telemetry-label" data-i18n="telemetry.drift">Drift lakťa</div>
                         <div class="telemetry-value" id="driftValue">0.0°</div>
                         <div class="telemetry-bar"><div class="telemetry-fill" id="driftBar"></div></div>
                     </div>
@@ -106,51 +277,51 @@
 
                 <!-- Trajectory Canvas -->
                 <div class="trajectory-section">
-                    <h3>📈 Live Trajektória & Lakťový Obluk</h3>
+                    <h3 data-i18n="ui.trajectory">📈 Live Trajektória & Lakťový Obluk</h3>
                     <canvas id="trajectoryCanvas" class="trajectory-canvas" width="400" height="300"></canvas>
                     <div class="trajectory-legend">
-                        <span class="legend-item"><span class="legend-color" style="background: #00ff88;"></span> Ideálna trajektória</span>
-                        <span class="legend-item"><span class="legend-color" style="background: #ff4444;"></span> Tvoja trajektória</span>
-                        <span class="legend-item"><span class="legend-color" style="background: #ffaa00;"></span> Lakťový obluk</span>
+                        <span class="legend-item"><span class="legend-color" style="background: #00ff88;"></span> <span data-i18n="legend.ideal">Ideálna trajektória</span></span>
+                        <span class="legend-item"><span class="legend-color" style="background: #ff4444;"></span> <span data-i18n="legend.yours">Tvoja trajektória</span></span>
+                        <span class="legend-item"><span class="legend-color" style="background: #ffaa00;"></span> <span data-i18n="legend.elbow">Lakťový obluk</span></span>
                     </div>
                 </div>
 
                 <!-- Coaching Tips -->
                 <div class="coaching-section">
-                    <h3>💡 Tréningové Tipy</h3>
+                    <h3 data-i18n="ui.coachingTips">💡 Tréningové Tipy</h3>
                     <div id="coachingTips" class="coaching-tips">
-                        <p class="tip-placeholder">Pripojte senzor alebo použite myš pre prvý hod. Po 3 hodoch sa zobrazia tipy.</p>
+                        <p class="tip-placeholder" data-i18n="ui.firstThrow">Pripojte senzor alebo použite myš pre prvý hod. Po 3 hodoch sa zobrazia tipy.</p>
                     </div>
                 </div>
 
                 <!-- Game Stats -->
                 <div class="stats-section">
-                    <h3>📊 Štatistiky</h3>
+                    <h3 data-i18n="ui.stats">📊 Štatistiky</h3>
                     <div class="stats-grid" id="statsGrid">
                         <div class="stat-card">
                             <span class="stat-value" id="avgScore">0.0</span>
-                            <span class="stat-label">Priemerná Bodka</span>
+                            <span class="stat-label" data-i18n="stats.avgScore">Priemerná Bodka</span>
                         </div>
                         <div class="stat-card">
                             <span class="stat-value" id="accuracy">0%</span>
-                            <span class="stat-label">Presnosť</span>
+                            <span class="stat-label" data-i18n="stats.accuracy">Presnosť</span>
                         </div>
                         <div class="stat-card">
                             <span class="stat-value" id="bestCheckout">-</span>
-                            <span class="stat-label">Najlepší Checkout</span>
+                            <span class="stat-label" data-i18n="stats.bestCheckout">Najlepší Checkout</span>
                         </div>
                         <div class="stat-card">
                             <span class="stat-value" id="gamesPlayed">0</span>
-                            <span class="stat-label">Hrávané Hry</span>
+                            <span class="stat-label" data-i18n="stats.gamesPlayed">Hrávané Hry</span>
                         </div>
                     </div>
                 </div>
 
                 <!-- Turn History -->
                 <div class="history-section">
-                    <h3>📜 História Ťahov</h3>
+                    <h3 data-i18n="ui.history">📜 História Ťahov</h3>
                     <div id="turnHistory" class="turn-history">
-                        <p class="history-placeholder">Žiadne ťahy ešte.</p>
+                        <p class="history-placeholder" data-i18n="ui.noTurns">Žiadne ťahy ešte.</p>
                     </div>
                 </div>
             </section>
@@ -158,12 +329,12 @@
 
         <!-- Footer -->
         <footer class="footer">
-            <p>AETHER Darts: 3D Tréner Šípok | Vyvinuté s ❤️ pre šípkových nadšencov</p>
+            <p data-i18n="footer.text">AETHER Darts: 3D Tréner Šípok | Vyvinuté s ❤️ pre šípkových nadšencov</p>
         </footer>
     </div>
 
     <!-- Audio Context Unlock -->
-    <button id="audioUnlock" class="audio-unlock" style="display: none;">Kliknite pre zapnutie zvuku</button>
+    <button id="audioUnlock" class="audio-unlock" style="display: none;" data-i18n="ui.enableAudio">Kliknite pre zapnutie zvuku</button>
 
     <script type="module" src="src/main.js"></script>
 </body>
