@@ -213,7 +213,7 @@ export class AetherCoach {
 
     setCallbacks(callbacks) { this.onScoreUpdate = callbacks.onScoreUpdate || null; this.onTurnComplete = callbacks.onTurnComplete || null; this.onGameWin = callbacks.onGameWin || null; this.onBust = callbacks.onBust || null; this.onCoachingTip = callbacks.onCoachingTip || null; this.onStatsUpdate = callbacks.onStatsUpdate || null; this.onLanguageChange = callbacks.onLanguageChange || null; this.onAiThrow = callbacks.onAiThrow || null; }
 
-    setLanguage(lang) { if (TRANSLATIONS[lang]) { this.language = lang; localStorage.setItem('aether-darts-lang', lang); if (this.onLanguageChange) this.onLanguageChange(lang); } }
+    setLanguage(lang) { if (TRANSLATIONS[lang]) { this.language = lang; localStorage.setItem('aether-darts-lang', lang); } }
 
     getLanguage() { return this.language; }
 
