@@ -32,25 +32,46 @@ export class SerialSensor {
             this.port = selectedPort;
             await this.port.open({ baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
             this.portInfo = this.port.getInfo();
-            this.reader = this.port.readable.getReader(); this.writer = this.port.writable.getWriter();
-            this.isConnected = true; this.isReading = true; this.reconnectAttempts = 0;
+            this.isConnected = true;
+            this.reconnectAttempts = 0;
             this.port.addEventListener('disconnect', () => this.handleDisconnect(new Error('Port odpojený')));
-            this.readLoop();
+            this.startReading();
             const ports = await SerialSensor.getAvailablePorts(); if (this.onPortsChangeCallback) this.onPortsChangeCallback(ports);
             if (this.onConnectCallback) this.onConnectCallback(this.portInfo);
             return true;
         } catch (error) { if (this.onErrorCallback) this.onErrorCallback(error); throw error; }
     }
 
-    async reconnect() { if (!this.port) return false; try { await this.port.open({ baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none' }); this.reader = this.port.readable.getReader(); this.writer = this.port.writable.getWriter(); this.isConnected = true; this.isReading = true; this.reconnectAttempts = 0; this.readLoop(); if (this.onConnectCallback) this.onConnectCallback(this.port.getInfo()); return true; } catch (error) { return this.attemptAutoReconnect(); } }
+    async reconnect() { if (!this.port) return false; try { await this.port.open({ baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none' }); this.isConnected = true; this.reconnectAttempts = 0; this.startReading(); if (this.onConnectCallback) this.onConnectCallback(this.port.getInfo()); return true; } catch (error) { return this.attemptAutoReconnect(); } }
 
     async attemptAutoReconnect() { if (!this.autoReconnect || this.reconnectAttempts >= this.maxReconnectAttempts) return false; this.reconnectAttempts++; await new Promise(r => setTimeout(r, this.reconnectDelay * this.reconnectAttempts)); return this.reconnect(); }
 
+    startReading() {
+        if (this.isReading) return;
+        if (!this.port || this.port.readable.locked) return;
+        this.isReading = true;
+        this.readLoop();
+    }
+
     async readLoop() {
+        if (this.port.readable.locked) { this.isReading = false; return; }
         const decoder = new TextDecoderStream();
         const inputDone = this.port.readable.pipeTo(decoder.writable);
         const reader = decoder.readable.getReader();
-        try { while (this.isReading) { const { value, done } = await reader.read(); if (done) break; if (value) this.processData(value); } } catch (error) { console.error('Serial read error:', error); this.handleDisconnect(error); } finally { reader.releaseLock(); await inputDone.catch(() => {}); }
+        try { 
+            while (this.isReading) { 
+                const { value, done } = await reader.read(); 
+                if (done) break; 
+                if (value) this.processData(value); 
+            } 
+        } catch (error) { 
+            console.error('Serial read error:', error); 
+            this.handleDisconnect(error); 
+        } finally { 
+            reader.releaseLock(); 
+            await inputDone.catch(() => {}); 
+            this.isReading = false;
+        }
     }
 
     processData(text) { this.buffer += text; const lines = this.buffer.split('\n'); this.buffer = lines.pop() || ''; const now = performance.now(); this.dataCount++; if (now - this.lastDataTime >= 1000) { this.dataRate = this.dataCount; this.dataCount = 0; this.lastDataTime = now; } for (const line of lines) { const trimmed = line.trim(); if (!trimmed) continue; try { const data = JSON.parse(trimmed); this.handleTelemetry(data); } catch (e) { console.warn('Invalid JSON from sensor:', trimmed); } } }
@@ -91,9 +112,9 @@ export class SerialSensor {
 
     getSensitivity() { return { ...this.sensitivity }; }
 
-    async sendCommand(command) { if (!this.writer) return false; try { const encoder = new TextEncoder(); await this.writer.write(encoder.encode(JSON.stringify(command) + '\n')); return true; } catch (error) { console.error('Failed to send command:', error); return false; } }
+    async sendCommand(command) { if (!this.port || !this.port.writable) return false; try { const writer = this.port.writable.getWriter(); const encoder = new TextEncoder(); await writer.write(encoder.encode(JSON.stringify(command) + '\n')); writer.releaseLock(); return true; } catch (error) { console.error('Failed to send command:', error); return false; } }
 
-    async disconnect() { this.isReading = false; this.autoReconnect = false; if (this.reader) { try { await this.reader.cancel(); } catch (e) {} this.reader.releaseLock(); this.reader = null; } if (this.writer) { this.writer.releaseLock(); this.writer = null; } if (this.port) { try { await this.port.close(); } catch (e) {} this.port = null; } this.isConnected = false; this.portInfo = null; if (this.onDisconnectCallback) this.onDisconnectCallback(); }
+    async disconnect() { this.isReading = false; this.autoReconnect = false; if (this.port) { try { await this.port.close(); } catch (e) {} this.port = null; } this.isConnected = false; this.portInfo = null; if (this.onDisconnectCallback) this.onDisconnectCallback(); }
 
     handleDisconnect(error) { this.isConnected = false; this.isReading = false; if (this.onDisconnectCallback) this.onDisconnectCallback(error); if (this.onErrorCallback) this.onErrorCallback(error); if (this.autoReconnect && this.port) this.attemptAutoReconnect(); }
 

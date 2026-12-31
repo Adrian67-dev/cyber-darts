@@ -38,7 +38,7 @@ export class Dartboard3D {
         this.scene = new THREE.Scene();
         this.scene.background = new THREE.Color(0x0a0e17);
         this.camera = new THREE.PerspectiveCamera(42, this.canvas.clientWidth / this.canvas.clientHeight, 0.1, 50);
-        this.camera.position.set(0, 1.73, 2.8);
+        this.camera.position.set(0, 1.73, 2.0);
         this.camera.lookAt(0, 1.73, 0);
         this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
         this.renderer.setSize(this.canvas.clientWidth, this.canvas.clientHeight);
@@ -46,7 +46,7 @@ export class Dartboard3D {
         this.renderer.shadowMap.enabled = true;
         this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = 1.15;
+        this.renderer.toneMappingExposure = 1.35;
         this.renderer.outputColorSpace = THREE.SRGBColorSpace;
         this.setupLighting();
         this.buildDartboard();
@@ -59,8 +59,8 @@ export class Dartboard3D {
     }
 
     setupLighting() {
-        const ambient = new THREE.AmbientLight(0xffffff, 0.35); this.scene.add(ambient);
-        const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+        const ambient = new THREE.AmbientLight(0xffffff, 0.55); this.scene.add(ambient);
+        const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
         keyLight.position.set(1.5, 3, 2.5);
         keyLight.castShadow = true;
         keyLight.shadow.mapSize.set(1024, 1024);
@@ -69,10 +69,10 @@ export class Dartboard3D {
         keyLight.shadow.camera.top = 1.5; keyLight.shadow.camera.bottom = -1;
         keyLight.shadow.bias = -0.0003; keyLight.shadow.normalBias = 0.02;
         this.scene.add(keyLight); this.keyLight = keyLight;
-        const fillLight = new THREE.DirectionalLight(0x88aaff, 0.4); fillLight.position.set(-2.5, 2, 1); this.scene.add(fillLight);
-        const rimLight = new THREE.DirectionalLight(0xffaa44, 0.25); rimLight.position.set(0, -1, -3); this.scene.add(rimLight);
+        const fillLight = new THREE.DirectionalLight(0x88aaff, 0.6); fillLight.position.set(-2.5, 2, 1); this.scene.add(fillLight);
+        const rimLight = new THREE.DirectionalLight(0xffaa44, 0.35); rimLight.position.set(0, -1, -3); this.scene.add(rimLight);
         this.accentLights = [];
-        for (let i = 0; i < 2; i++) { const light = new THREE.PointLight(i === 0 ? 0x00ff88 : 0x00aaff, 0.4, 3, 2); light.position.set(i === 0 ? -1.5 : 1.5, 1.73, 1.5); this.scene.add(light); this.accentLights.push(light); }
+        for (let i = 0; i < 2; i++) { const light = new THREE.PointLight(i === 0 ? 0x00ff88 : 0x00aaff, 0.6, 3, 2); light.position.set(i === 0 ? -1.5 : 1.5, 1.73, 1.5); this.scene.add(light); this.accentLights.push(light); }
     }
 
     addGroundPlane() {
