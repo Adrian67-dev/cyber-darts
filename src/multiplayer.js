@@ -9,7 +9,7 @@ const TOPIC_NS = 'aether-darts-global-v1/';
 const BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
 
 // Message types
-const MSG_TYPES = {
+export const MSG_TYPES = {
     // Lobby
     FIND_MATCH: 'find_match',
     MATCH_FOUND: 'match_found',
