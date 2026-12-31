@@ -640,6 +640,60 @@ class AetherDartsApp {
         this.elements.reconnectBtn.textContent = this.coach.t('hardware.reconnect');
     }
 
+    /**
+     * Update sensor UI with optional telemetry data.
+     * Called during init and when sensor connection state changes.
+     * @param {Object|null} telemetry - Optional telemetry data { yaw, pitch, speed, drift, release, dataRate }
+     */
+    updateSensorUI(telemetry = null) {
+        // Update status badge
+        if (this.elements.hwStatusDot && this.elements.hwStatusText) {
+            if (this.currentSensor === 'serial' && this.serialSensor?.connected) {
+                this.elements.hwStatusDot.classList.add('connected');
+                const connectedText = this.coach.t('hardware.disconnected')
+                    .replace('ODPOJENÝ', 'CONNECTED')
+                    .replace('DISCONNECTED', 'CONNECTED')
+                    .replace('GETRENNT', 'VERBUNDEN')
+                    .replace('DESCONECTADO', 'CONECTADO')
+                    .replace('DÉCONNECTÉ', 'CONNECTÉ');
+                this.elements.hwStatusText.textContent = connectedText;
+            } else {
+                this.elements.hwStatusDot.classList.remove('connected');
+                this.elements.hwStatusText.textContent = this.coach.t('hardware.disconnected');
+            }
+        }
+
+        // Update data rate
+        if (this.elements.dataRate) {
+            const rate = telemetry?.dataRate ?? 0;
+            this.elements.dataRate.textContent = rate > 0 ? rate + ' Hz' : '0 Hz';
+            this.elements.dataRate.classList.toggle('active', rate > 0);
+        }
+
+        // If telemetry provided, update telemetry display
+        if (telemetry) {
+            this.updateTelemetryDisplay(telemetry);
+        } else {
+            // Reset telemetry display to zero state
+            const zeroTel = { yaw: 0, pitch: 0, speed: 0, drift: 0, dataRate: 0 };
+            this.updateTelemetryDisplay(zeroTel);
+        }
+
+        // Update button states
+        if (this.elements.calibrateBtn) {
+            this.elements.calibrateBtn.disabled = !(this.currentSensor === 'serial' && this.serialSensor?.connected);
+        }
+        if (this.elements.throwBtn) {
+            this.elements.throwBtn.style.display = this.currentSensor === 'mouse' ? 'inline-flex' : 'none';
+        }
+        if (this.elements.sensitivityControls) {
+            this.elements.sensitivityControls.style.display = this.currentSensor === 'serial' ? 'flex' : 'none';
+        }
+
+        // Update connect button text
+        this.updateConnectButtonText();
+    }
+
     updateSensitivity(type, value) {
         this.serialSensor.setSensitivity({ [type]: value });
         const el = this.elements[`sens${type.charAt(0).toUpperCase() + type.slice(1)}Val`];
