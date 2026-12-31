@@ -3,6 +3,8 @@
  * WebSerial API pre ESP32-C3 s dual MPU6500, COM port selection, auto-reconnect, sensitivity sliders
  */
 
+import * as THREE from 'three';
+
 export class SerialSensor {
     constructor() {
         this.port = null;
@@ -566,6 +568,3 @@ export class MouseThrowSimulator {
     async disconnect() {}
     calibrateCenter() { return { yaw: 0, pitch: 0 }; }
 }
-
-// Import THREE for MathUtils
-import * as THREE from 'three';

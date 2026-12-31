@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="app.title">AETHER Darts: 3D Tréner Šípok</title>
     
-    <!-- Import Map for optimized Three.js loading -->
+    <!-- Import Map for optimized Three.js loading - MUST be before any type=module scripts -->
     <script type="importmap">
     {
         "imports": {
@@ -24,8 +24,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
     
-    <!-- MQTT.js for multiplayer (loaded via CDN) -->
-    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <!-- MQTT.js loaded dynamically in multiplayer.js (non-blocking) -->
 </head>
 <body>
     <div id="app">
@@ -99,8 +98,8 @@
             </div>
         </header>
 
-        <!-- Multiplayer Lobby Overlay -->
-        <div id="multiplayerLobby" class="modal-overlay hidden">
+        <!-- Multiplayer Lobby Overlay - hidden by default -->
+        <div id="multiplayerLobby" class="modal-overlay hidden" style="display:none;">
             <div class="modal modal-lg">
                 <div class="modal-header">
                     <h2 data-i18n="mp.lobbyTitle">🌐 Multiplayer Online Lobby</h2>
@@ -125,6 +124,7 @@
                                 <div class="spinner"></div>
                                 <span data-i18n="mp.searching">Hľadám súpera...</span>
                                 <span class="queue-time" id="queueTime">0s</span>
+                                <button class="btn btn-secondary" id="cancelSearchBtn" data-i18n="mp.cancelSearch" style="margin-top:1rem;">Zrušiť hľadanie</button>
                             </div>
                         </div>
                         <div class="mp-found hidden" id="mpFound">
@@ -162,8 +162,8 @@
             </div>
         </div>
 
-        <!-- Active Match Overlay -->
-        <div id="activeMatch" class="modal-overlay hidden">
+        <!-- Active Match Overlay - hidden by default -->
+        <div id="activeMatch" class="modal-overlay hidden" style="display:none;">
             <div class="modal modal-match">
                 <div class="match-header">
                     <div class="match-players">
@@ -193,8 +193,8 @@
             </div>
         </div>
 
-        <!-- AI Bot Difficulty Modal -->
-        <div id="aiDifficultyModal" class="modal-overlay hidden">
+        <!-- AI Bot Difficulty Modal - hidden by default -->
+        <div id="aiDifficultyModal" class="modal-overlay hidden" style="display:none;">
             <div class="modal">
                 <div class="modal-header">
                     <h2 data-i18n="ai.selectDifficulty">🤖 Vyber obtiažnosť AI Bota</h2>

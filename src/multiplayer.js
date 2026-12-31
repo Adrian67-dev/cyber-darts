@@ -1,6 +1,7 @@
 /**
  * AETHER Darts - Global Multiplayer (MQTT over WebSockets)
  * Serverless real-time multiplayer using EMQX public broker
+ * MQTT loaded dynamically with fallback
  */
 
 // Topic namespace
@@ -92,6 +93,7 @@ export class MultiplayerManager {
         this.heartbeatInterval = null;
         this.lastPing = 0;
         this.pingInterval = null;
+        this.mqttLoaded = false;
     }
 
     setCallbacks(callbacks) {
@@ -111,14 +113,49 @@ export class MultiplayerManager {
     }
 
     /**
+     * Dynamically load MQTT.js from CDN with fallback
+     */
+    async loadMQTT() {
+        if (this.mqttLoaded && window.mqtt) return true;
+        
+        // Check if already loaded globally
+        if (window.mqtt) {
+            this.mqttLoaded = true;
+            return true;
+        }
+        
+        return new Promise((resolve) => {
+            const script = document.createElement('script');
+            script.src = 'https://unpkg.com/mqtt/dist/mqtt.min.js';
+            script.async = true;
+            script.onload = () => {
+                this.mqttLoaded = true;
+                resolve(true);
+            };
+            script.onerror = () => {
+                console.warn('Failed to load MQTT from CDN, multiplayer disabled');
+                resolve(false);
+            };
+            document.head.appendChild(script);
+        });
+    }
+
+    /**
      * Pripojí sa k MQTT brokeru
      */
     async connect() {
         if (this.connected) return true;
         
+        // Load MQTT dynamically
+        const mqttLoaded = await this.loadMQTT();
+        if (!mqttLoaded || !window.mqtt) {
+            if (this.callbacks.onError) this.callbacks.onError('MQTT knižnica sa nepodarilo načítať. Multiplayer nedostupný.');
+            return false;
+        }
+        
         return new Promise((resolve, reject) => {
             try {
-                this.client = mqtt.connect(BROKER_URL, {
+                this.client = window.mqtt.connect(BROKER_URL, {
                     clientId: this.playerId,
                     clean: true,
                     connectTimeout: 10000,

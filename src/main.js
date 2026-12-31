@@ -280,19 +280,35 @@ class AetherDartsApp {
     }
 
     async init() {
-        await this.audio.init();
-        this.cacheElements();
-        await this.initDartboard();
-        this.initTrajectoryCanvas();
-        this.initSensors();
-        this.initMultiplayer();
-        this.initCoach();
-        this.initLanguage();
-        this.bindEvents();
-        this.loadSavedLanguage();
-        this.updateStatsDisplay();
-        this.hideLoading();
-        this.startTelemetryLoop();
+        try {
+            await this.audio.init();
+            this.cacheElements();
+            
+            // Initialize 3D board with error handling - don't block UI if it fails
+            try {
+                await this.initDartboard();
+            } catch (err) {
+                console.warn('3D board init failed, continuing without 3D:', err);
+                this.showMessage('3D režim nedostupný - používam 2D fallback', 'warning');
+            }
+            
+            this.initTrajectoryCanvas();
+            this.initSensors();
+            this.initMultiplayer();
+            this.initCoach();
+            this.initLanguage();
+            this.bindEvents();
+            this.loadSavedLanguage();
+            this.updateStatsDisplay();
+            
+        } catch (err) {
+            console.error('Init error:', err);
+            this.showMessage('Chyba pri spustení: ' + err.message, 'error');
+        } finally {
+            // ALWAYS hide loading overlay so buttons work
+            this.hideLoading();
+            this.startTelemetryLoop();
+        }
         
         console.log('🎯 AETHER Darts Platform initialized!');
     }
@@ -430,6 +446,7 @@ class AetherDartsApp {
             onRoomStart: (msg) => this.onRoomStart(msg),
             onConnectionChange: (connected, latency) => this.onMPConnectionChange(connected, latency)
         });
+        // Don't auto-connect - only connect when user selects multiplayer mode
     }
 
     initCoach() {
