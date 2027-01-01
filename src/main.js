@@ -241,6 +241,10 @@ class AetherDartsApp {
                 `${this.coach.t('hardware.calibrate')}: ✓ Yaw ${(yaw * 180/Math.PI).toFixed(1)}° Pitch ${(pitch * 180/Math.PI).toFixed(1)}° Drift ${(drift * 180/Math.PI).toFixed(1)}° (${result.samples} vzoriek)`, 
                 'success'
             );
+            // Reset laser aiming dot to exact center (0,0) of bullseye after calibration
+            if (this.dartboard) {
+                this.dartboard.updateLaserAim(0, 0, true);
+            }
         } else {
             this.showMessage(this.coach.t('hardware.calibrate') + ' failed', 'error');
         }

@@ -1,7 +1,7 @@
 /**
  * AETHER Darts - Serial Sensor Interface
  * WebSerial API pre ESP32-C3, COM port selection, auto-reconnect, sensitivity sliders
- * 2-second precision calibration with deadzone filtering & exponential smoothing
+ * Uses direct clamped absolute angles from ESP32 (no JS integration/accumulation)
  */
 
 import * as THREE from 'three';
@@ -11,7 +11,7 @@ export class SerialSensor {
         this.port = null; this.reader = null; this.writer = null;
         this.isConnected = false; this.isReading = false; this.buffer = '';
         
-        // Calibration offsets (yaw, pitch, drift)
+        // Calibration offsets (yaw, pitch, drift) - captured during 2s calibration
         this.calibrationOffset = { yaw: 0, pitch: 0, drift: 0 };
         this.isCalibrated = false;
         
@@ -24,30 +24,27 @@ export class SerialSensor {
         this.onCalibrationProgressCallback = null;
         this.onCalibrationCompleteCallback = null;
         
-        // Sensitivity settings
+        // Sensitivity settings (applied in main.js for laser aiming)
         this.sensitivity = { drift: 1.0, pitch: 1.0, release: 1.0 };
         
-        // Latest telemetry
+        // Latest telemetry - direct calibrated values (no smoothing/integration in JS)
         this.latestTelemetry = { 
             yaw: 0, pitch: 0, speed: 0, drift: 0, release: 0, timestamp: 0,
-            calibratedYaw: 0, calibratedPitch: 0, calibratedDrift: 0
+            calibratedYaw: 0, calibratedPitch: 0, calibratedDrift: 0,
+            rawYaw: 0, rawPitch: 0, rawDrift: 0
         };
-        
-        // Exponential smoothing (alpha = 0.15 for smooth but responsive)
-        this.smoothingAlpha = 0.15;
-        this.smoothedValues = { yaw: 0, pitch: 0, drift: 0, speed: 0 };
-        this.smoothingInitialized = false;
         
         // Deadzone: ±1.2° in radians
         this.deadzoneDegrees = 1.2;
         this.deadzoneRadians = (this.deadzoneDegrees * Math.PI) / 180;
         
+        // Clamp range: ±45° in radians
+        this.maxAngleDegrees = 45;
+        this.maxAngleRadians = (this.maxAngleDegrees * Math.PI) / 180;
+        
         // Callbacks
         this.onDataCallback = null; this.onConnectCallback = null; this.onDisconnectCallback = null; 
         this.onErrorCallback = null; this.onPortsChangeCallback = null; this.onThrowCallback = null;
-        
-        // History for smoothing
-        this.history = []; this.maxHistory = 20;
         
         // Data rate tracking
         this.dataRate = 0; this.lastDataTime = 0; this.dataCount = 0;
@@ -185,65 +182,53 @@ export class SerialSensor {
     handleTelemetry(data) {
         const now = performance.now();
         
-        // Raw values from sensor
+        // Raw values from ESP32 - absolute angles in radians
         const rawYaw = data.yaw || 0; 
         const rawPitch = data.pitch || 0; 
         const rawDrift = data.drift || 0;
         const speed = data.speed || 0; 
         const release = data.release || 0;
 
-        // Apply calibration offsets
-        let calibratedYaw = rawYaw - this.calibrationOffset.yaw;
-        let calibratedPitch = rawPitch - this.calibrationOffset.pitch;
-        let calibratedDrift = rawDrift - this.calibrationOffset.drift;
+        // Clamp raw angles to ±45° (ESP32 should already do this, but safety clamp)
+        const clampedYaw = THREE.MathUtils.clamp(rawYaw, -this.maxAngleRadians, this.maxAngleRadians);
+        const clampedPitch = THREE.MathUtils.clamp(rawPitch, -this.maxAngleRadians, this.maxAngleRadians);
+        const clampedDrift = THREE.MathUtils.clamp(rawDrift, -this.maxAngleRadians, this.maxAngleRadians);
+
+        // Apply calibration offsets (direct subtraction, no integration/accumulation)
+        let calibratedYaw = clampedYaw - this.calibrationOffset.yaw;
+        let calibratedPitch = clampedPitch - this.calibrationOffset.pitch;
+        let calibratedDrift = clampedDrift - this.calibrationOffset.drift;
 
         // Apply deadzone filtering (±1.2°)
         calibratedYaw = this.applyDeadzone(calibratedYaw);
         calibratedPitch = this.applyDeadzone(calibratedPitch);
         calibratedDrift = this.applyDeadzone(calibratedDrift);
 
-        // Apply exponential smoothing
-        if (!this.smoothingInitialized) {
-            this.smoothedValues = { yaw: calibratedYaw, pitch: calibratedPitch, drift: calibratedDrift, speed };
-            this.smoothingInitialized = true;
-        } else {
-            this.smoothedValues.yaw = this.lerp(this.smoothedValues.yaw, calibratedYaw, this.smoothingAlpha);
-            this.smoothedValues.pitch = this.lerp(this.smoothedValues.pitch, calibratedPitch, this.smoothingAlpha);
-            this.smoothedValues.drift = this.lerp(this.smoothedValues.drift, calibratedDrift, this.smoothingAlpha);
-            this.smoothedValues.speed = this.lerp(this.smoothedValues.speed, speed, this.smoothingAlpha);
-        }
-
-        // Store in history for additional smoothing
-        this.history.push({ 
-            yaw: this.smoothedValues.yaw, 
-            pitch: this.smoothedValues.pitch, 
-            speed: this.smoothedValues.speed, 
-            drift: this.smoothedValues.drift, 
-            release, 
-            timestamp: now 
-        }); 
-        if (this.history.length > this.maxHistory) this.history.shift();
-
-        // Update latest telemetry with both raw and calibrated/smoothed values
+        // NO exponential smoothing, NO integration, NO accumulation in JavaScript
+        // Use direct calibrated values for laser aiming
+        
+        // Update latest telemetry
         this.latestTelemetry = { 
-            yaw: this.smoothedValues.yaw, 
-            pitch: this.smoothedValues.pitch, 
-            speed: this.smoothedValues.speed, 
-            drift: this.smoothedValues.drift, 
+            yaw: calibratedYaw, 
+            pitch: calibratedPitch, 
+            speed, 
+            drift: calibratedDrift, 
             release, 
             timestamp: now, 
             dataRate: this.dataRate,
-            // Calibrated values for laser aiming
-            calibratedYaw: this.smoothedValues.yaw,
-            calibratedPitch: this.smoothedValues.pitch,
-            calibratedDrift: this.smoothedValues.drift,
+            // Calibrated values for laser aiming (direct, no smoothing)
+            calibratedYaw,
+            calibratedPitch,
+            calibratedDrift,
             // Raw values for debugging
-            rawYaw, rawPitch, rawDrift
+            rawYaw: clampedYaw, 
+            rawPitch: clampedPitch, 
+            rawDrift: clampedDrift
         };
 
         // Handle calibration routine if active
         if (this.calibrationState === 'calibrating') {
-            this.handleCalibrationSampling(rawYaw, rawPitch, rawDrift, now);
+            this.handleCalibrationSampling(clampedYaw, clampedPitch, clampedDrift, now);
         }
 
         // Throw detection: rising edge (release === 1 after release === 0) with 1.2s cooldown
@@ -271,10 +256,6 @@ export class SerialSensor {
         return sign * (absValue - deadzone) * (absValue / (absValue - deadzone * 0.5));
     }
 
-    lerp(start, end, alpha) {
-        return start + (end - start) * alpha;
-    }
-
     handleCalibrationSampling(rawYaw, rawPitch, rawDrift, now) {
         if (this.calibrationSamples.length === 0) {
             this.calibrationStartTime = now;
@@ -298,7 +279,7 @@ export class SerialSensor {
             });
         }
         
-        // Check if calibration is complete (30 samples OR 2 seconds elapsed)
+        // Check if calibration is complete (30 samples AND 2 seconds elapsed)
         if (this.calibrationSamples.length >= this.calibrationTargetSamples && elapsed >= this.calibrationDuration) {
             this.completeCalibration();
         }
@@ -311,7 +292,6 @@ export class SerialSensor {
         this.calibrationState = 'calibrating';
         this.calibrationSamples = [];
         this.calibrationStartTime = 0;
-        this.smoothingInitialized = false; // Reset smoothing for fresh calibration
         
         // Notify start of calibration (countdown phase)
         if (this.onCalibrationProgressCallback) {
@@ -334,7 +314,7 @@ export class SerialSensor {
             return { yaw: 0, pitch: 0, drift: 0 };
         }
         
-        // Average all collected samples
+        // Average all collected samples to get calibration offsets
         const sum = this.calibrationSamples.reduce((acc, v) => ({
             yaw: acc.yaw + v.yaw,
             pitch: acc.pitch + v.pitch,
