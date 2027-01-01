@@ -1,6 +1,7 @@
 /**
  * AETHER Darts: 3D Tréner Šípok - Main Application
  * Complete platform: 3D simulation, AI Coach, Hardware sensors, Multi-language, AI Bot, Global Multiplayer
+ * 2-second precision sensor calibration with deadzone filtering & exponential smoothing
  */
 
 import { Dartboard3D, getSectorFromPosition } from './dartboard3d.js';
@@ -38,6 +39,7 @@ class AetherDartsApp {
         this.currentSensor = 'mouse'; this.isThrowing = false; this.lastTelemetry = null; this.telemetryUpdateInterval = null;
         this.laserAimEnabled = true; this.lastLaserUpdate = 0;
         this.matchActive = false; this.myTurn = true;
+        this.calibrationProgressInterval = null;
         this.init();
     }
 
@@ -90,7 +92,15 @@ class AetherDartsApp {
     async initDartboard() { this.dartboard = new Dartboard3D(this.elements.canvas); await this.dartboard.init(); }
     initTrajectoryCanvas() { this.trajectoryRenderer = new TrajectoryRenderer(document.getElementById('trajectoryCanvas')); new ResizeObserver(() => this.trajectoryRenderer.resize()).observe(document.getElementById('trajectoryCanvas')); }
     initSensors() {
-        this.serialSensor.setCallbacks({ onConnect: () => this.onSensorConnect(), onDisconnect: (err) => this.onSensorDisconnect(err), onData: (tel) => this.onTelemetry(tel), onError: (err) => this.onSensorError(err), onPortsChange: (ports) => this.onPortsChange(ports) });
+        this.serialSensor.setCallbacks({ 
+            onConnect: () => this.onSensorConnect(), 
+            onDisconnect: (err) => this.onSensorDisconnect(err), 
+            onData: (tel) => this.onTelemetry(tel), 
+            onError: (err) => this.onSensorError(err), 
+            onPortsChange: (ports) => this.onPortsChange(ports),
+            onCalibrationProgress: (progress) => this.onCalibrationProgress(progress),
+            onCalibrationComplete: (result) => this.onCalibrationComplete(result)
+        });
         this.serialSensor.setThrowCallback((td) => this.processThrow(td));
         this.mouseSimulator = new MouseThrowSimulator(this.elements.canvas);
         this.mouseSimulator.setThrowCallback((td) => this.processThrow(td));
@@ -143,7 +153,98 @@ class AetherDartsApp {
     updateConnectButtonText() { if (this.currentSensor === 'serial' && this.serialSensor.connected) { this.elements.comPortBtn.innerHTML = '<span class="btn-icon">🔌</span> ' + this.coach.t('hardware.selectPort').replace('Vybrať COM port / Pripojiť prijímač', 'Odpojiť senzor').replace('Select COM Port / Connect Receiver', 'Disconnect Sensor').replace('COM-Port wählen / Empfänger verbinden', 'Sensor trennen').replace('Seleccionar Puerto COM / Conectar Receptor', 'Desconectar Sensor').replace('Choisir Port COM / Connecter Récepteur', 'Déconnecter Capteur'); } else { this.elements.comPortBtn.innerHTML = '<span class="btn-icon">🔌</span> ' + this.coach.t('hardware.selectPort'); } }
     updateReconnectButton() { this.elements.reconnectBtn.textContent = this.coach.t('hardware.reconnect'); }
     updateSensitivity(type, value) { this.serialSensor.setSensitivity({ [type]: value }); const el = this.elements[`sens${type.charAt(0).toUpperCase() + type.slice(1)}Val`]; if (el) el.textContent = value.toFixed(1) + 'x'; }
-    calibrateCenter() { if (this.currentSensor === 'serial') { this.serialSensor.calibrateCenter(); this.showMessage(this.coach.t('hardware.calibrate') + ' OK', 'success'); } }
+
+    calibrateCenter() { 
+        if (this.currentSensor !== 'serial' || !this.serialSensor.connected) return;
+        
+        const started = this.serialSensor.startCalibration();
+        if (!started) return;
+        
+        // Disable button during calibration
+        this.elements.calibrateBtn.disabled = true;
+        this.elements.calibrateBtn.classList.add('calibrating');
+        
+        // Start visual progress update loop (button text/progress bar)
+        this.startCalibrationProgressUI();
+    }
+
+    startCalibrationProgressUI() {
+        const btn = this.elements.calibrateBtn;
+        const originalText = this.coach.t('hardware.calibrate');
+        
+        // Initial countdown text
+        btn.innerHTML = `<span class="btn-icon">⏳</span> ${this.coach.t('hardware.calibrating') || 'Kalibrujem... držte ruku v pokoji'}`;
+        
+        // Add progress bar element if not exists
+        let progressBar = btn.querySelector('.calibration-progress-bar');
+        if (!progressBar) {
+            progressBar = document.createElement('div');
+            progressBar.className = 'calibration-progress-bar';
+            progressBar.style.cssText = 'position:absolute;bottom:0;left:0;height:3px;background:var(--accent-cyan);border-radius:0 0 8px 8px;transition:width 0.1s;';
+            btn.style.position = 'relative';
+            btn.appendChild(progressBar);
+        }
+        
+        let lastProgress = -1;
+        this.calibrationProgressInterval = setInterval(() => {
+            const progress = this.serialSensor.getCalibrationProgress();
+            const pct = Math.round(progress.progress * 100);
+            
+            // Update progress bar
+            progressBar.style.width = pct + '%';
+            
+            // Update text with countdown
+            if (progress.phase === 'countdown' || progress.progress < 0.1) {
+                const remaining = Math.ceil((progress.duration - progress.elapsed) / 1000);
+                btn.innerHTML = `<span class="btn-icon">⏳</span> ${this.coach.t('hardware.calibrating') || 'Kalibrujem... držte ruku v pokoji'} (${remaining}s)` + progressBar.outerHTML;
+                // Re-attach progress bar reference
+                progressBar = btn.querySelector('.calibration-progress-bar');
+                if (progressBar) progressBar.style.width = pct + '%';
+            } else if (progress.phase === 'calibrating') {
+                btn.innerHTML = `<span class="btn-icon">🎯</span> ${this.coach.t('hardware.calibrating') || 'Kalibrujem...'} ${pct}%` + progressBar.outerHTML;
+                progressBar = btn.querySelector('.calibration-progress-bar');
+                if (progressBar) progressBar.style.width = pct + '%';
+            }
+            
+            // Check if calibration completed
+            if (progress.progress >= 1 && this.serialSensor.getCalibrationState() !== 'calibrating') {
+                this.stopCalibrationProgressUI();
+            }
+        }, 50);
+    }
+
+    stopCalibrationProgressUI() {
+        if (this.calibrationProgressInterval) {
+            clearInterval(this.calibrationProgressInterval);
+            this.calibrationProgressInterval = null;
+        }
+        const btn = this.elements.calibrateBtn;
+        btn.classList.remove('calibrating');
+        btn.disabled = false;
+        // Remove progress bar
+        const progressBar = btn.querySelector('.calibration-progress-bar');
+        if (progressBar) progressBar.remove();
+        // Restore original text
+        btn.innerHTML = `<span class="btn-icon">🎯</span> ${this.coach.t('hardware.calibrate')}`;
+    }
+
+    onCalibrationProgress(progress) {
+        // This is called from serialSensor during calibration sampling
+        // UI updates handled by calibrationProgressInterval
+    }
+
+    onCalibrationComplete(result) {
+        this.stopCalibrationProgressUI();
+        if (result.success) {
+            const { yaw, pitch, drift } = result.offset;
+            this.showMessage(
+                `${this.coach.t('hardware.calibrate')}: ✓ Yaw ${(yaw * 180/Math.PI).toFixed(1)}° Pitch ${(pitch * 180/Math.PI).toFixed(1)}° Drift ${(drift * 180/Math.PI).toFixed(1)}° (${result.samples} vzoriek)`, 
+                'success'
+            );
+        } else {
+            this.showMessage(this.coach.t('hardware.calibrate') + ' failed', 'error');
+        }
+    }
 
     onTelemetry(telemetry) { this.lastTelemetry = telemetry; this.updateTelemetryDisplay(telemetry); this.updateLaserAim(telemetry); }
     updateTelemetryDisplay(tel) {
@@ -160,7 +261,28 @@ class AetherDartsApp {
         if (this.elements.driftBar) { this.elements.driftBar.classList.remove('warning', 'error'); if (driftDeg > 3) this.elements.driftBar.classList.add('error'); else if (driftDeg > 1) this.elements.driftBar.classList.add('warning'); }
         if (this.elements.dataRate) { const rate = dataRate > 0 ? dataRate : 0; this.elements.dataRate.textContent = rate + ' Hz'; this.elements.dataRate.classList.toggle('active', rate > 0); }
     }
-    updateLaserAim(telemetry) { if (!this.laserAimEnabled || !this.dartboard) return; const now = performance.now(); if (now - this.lastLaserUpdate < 30) return; this.lastLaserUpdate = now; const aimPoint = this.physics.calculateAimPoint(telemetry.yaw, telemetry.pitch); if (aimPoint) this.dartboard.updateLaserAim(aimPoint.x, aimPoint.y, true); else this.dartboard.updateLaserAim(0, 0, false); }
+    
+    updateLaserAim(telemetry) { 
+        if (!this.laserAimEnabled || !this.dartboard) return; 
+        const now = performance.now(); 
+        if (now - this.lastLaserUpdate < 30) return; 
+        this.lastLaserUpdate = now; 
+        
+        // Use calibrated drift (left/right) and calibrated pitch (up/down) for smooth laser aiming
+        // Apply sensitivity scaling from user sliders
+        const calibratedDrift = telemetry.calibratedDrift ?? telemetry.drift;
+        const calibratedPitch = telemetry.calibratedPitch ?? telemetry.pitch;
+        const sensDrift = this.serialSensor.getSensitivity().drift || 1.0;
+        const sensPitch = this.serialSensor.getSensitivity().pitch || 1.0;
+        
+        const aimPoint = this.physics.calculateAimPoint(
+            calibratedDrift * sensDrift,  // left/right mapping
+            calibratedPitch * sensPitch   // up/down mapping
+        );
+        if (aimPoint) this.dartboard.updateLaserAim(aimPoint.x, aimPoint.y, true); 
+        else this.dartboard.updateLaserAim(0, 0, false); 
+    }
+    
     startTelemetryLoop() { if (this.telemetryUpdateInterval) clearInterval(this.telemetryUpdateInterval); this.telemetryUpdateInterval = setInterval(() => { if (this.currentSensor === 'mouse') { const tel = this.mouseSimulator.getTelemetry(); this.updateTelemetryDisplay(tel); this.updateLaserAim(tel); } else if (this.currentSensor === 'serial' && this.lastTelemetry) { this.updateTelemetryDisplay(this.lastTelemetry); this.updateLaserAim(this.lastTelemetry); } }, 33); }
 
     updateSensorUI(telemetry = null) {
@@ -235,7 +357,7 @@ class AetherDartsApp {
 }
 
 // ENTRY POINT
-const style = document.createElement('style'); style.textContent = `@keyframes slideDown { from { opacity:0; transform:translateX(-50%) translateY(-20px);} to { opacity:1; transform:translateX(-50%) translateY(0);} } @keyframes slideUp { from { opacity:1; transform:translateX(-50%) translateY(0);} to { opacity:0; transform:translateX(-50%) translateY(-20px);} } .telemetry-fill.error { background: linear-gradient(90deg, #ff3344, #ff6666) !important; } .telemetry-fill.warning { background: linear-gradient(90deg, #ffaa00, #ffcc00) !important; }`; document.head.appendChild(style);
+const style = document.createElement('style'); style.textContent = `@keyframes slideDown { from { opacity:0; transform:translateX(-50%) translateY(-20px);} to { opacity:1; transform:translateX(-50%) translateY(0);} } @keyframes slideUp { from { opacity:1; transform:translateX(-50%) translateY(0);} to { opacity:0; transform:translateX(-50%) translateY(-20px);} } .telemetry-fill.error { background: linear-gradient(90deg, #ff3344, #ff6666) !important; } .telemetry-fill.warning { background: linear-gradient(90deg, #ffaa00, #ffcc00) !important; } .calibration-progress-bar { position:absolute; bottom:0; left:0; height:3px; background:var(--accent-cyan); border-radius:0 0 8px 8px; transition:width 0.1s; } .btn.calibrating { background: linear-gradient(135deg, var(--accent-orange), #ff8800) !important; color: var(--bg-primary) !important; }`; document.head.appendChild(style);
 
 document.addEventListener('DOMContentLoaded', () => { window.aetherDarts = new AetherDartsApp(); });
 
